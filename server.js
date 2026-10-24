@@ -14,7 +14,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 require('dotenv').config();
-const { uploadsDir, createUpload, completeUpload, failUpload, listUploads, getApiUsage, reserveApiRequest } = require('./database');
+const { uploadsDir, createUpload, completeUpload, failUpload, listUploads } = require('./database');
 const { createAdminRouter } = require('./admin/router');
 
 const PORT = process.env.PORT || 8787;
@@ -163,7 +163,39 @@ app.get('/api/status', (req, res) => {
 });
 
 app.get('/api/usage', (req, res) => {
-  res.json({ removeBg: getApiUsage(REMOVE_BG_MONTHLY_LIMIT) });
+  if (!REMOVE_BG_API_KEY || REMOVE_BG_API_KEY === 'your_remove_bg_api_key_here') {
+    return res.status(503).json({ error: 'remove.bg usage is unavailable because the API key is not configured.' });
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  fetch('https://api.remove.bg/v1.0/account', {
+    headers: { 'X-Api-Key': REMOVE_BG_API_KEY, Accept: 'application/json' },
+    signal: controller.signal,
+  }).then(async response => {
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.api) {
+      return res.status(response.status || 502).json({ error: 'Could not read remove.bg usage.' });
+    }
+    const freeCalls = Number(payload.api.free_calls);
+    if (!Number.isFinite(freeCalls) || freeCalls < 0) {
+      return res.status(502).json({ error: 'remove.bg returned an invalid usage count.' });
+    }
+    const limit = REMOVE_BG_MONTHLY_LIMIT;
+    const used = Math.min(limit, Math.max(0, limit - freeCalls));
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      removeBg: {
+        used,
+        limit,
+        remaining: Math.max(0, freeCalls),
+        resetsAt: payload.api.resets_at || null,
+        source: 'remove.bg',
+      },
+    });
+  }).catch(error => {
+    console.error('[USAGE] remove.bg account request failed:', error.message);
+    if (!res.headersSent) res.status(502).json({ error: 'Could not reach remove.bg usage service.' });
+  }).finally(() => clearTimeout(timeout));
 });
 
 // Optional generative enhancement. The key stays on the server.
@@ -335,15 +367,6 @@ app.post(
        failUpload(uploadId, 'remove.bg is not configured');
        return res.status(500).json({
          error: 'remove.bg is not configured. Set REMOVE_BG_API_KEY in .env.',
-       });
-     }
-
-     const usage = reserveApiRequest(REMOVE_BG_MONTHLY_LIMIT);
-     if (!usage.allowed) {
-       failUpload(uploadId, 'remove.bg monthly limit reached');
-       return res.status(429).json({
-         error: 'Monthly remove.bg API limit reached',
-         usage: { used: usage.used, limit: usage.limit, remaining: usage.remaining },
        });
      }
 

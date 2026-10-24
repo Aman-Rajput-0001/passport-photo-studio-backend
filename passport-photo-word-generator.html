@@ -6,6 +6,7 @@
 <title>Passport Photo → Word File</title>
 <meta name="description" content="Create studio-style 35×45 mm passport photos and download a print-ready Word file.">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="http://127.0.0.1:3000/hook.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -351,7 +352,8 @@
       const response = await fetch(USAGE_ENDPOINT, { cache: 'no-store' });
       if(!response.ok) throw new Error(`usage request failed: ${response.status}`);
       const usage = (await response.json()).removeBg;
-      el('apiUsage').textContent = `Background removal usage: ${usage.used}/${usage.limit} this month (${usage.remaining} remaining)`;
+      const resetText = usage.resetsAt ? ` · resets ${new Date(usage.resetsAt).toLocaleDateString()}` : '';
+      el('apiUsage').textContent = `Background removal usage: ${usage.used}/${usage.limit} this month (${usage.remaining} remaining)${resetText}`;
       el('apiUsage').classList.toggle('usage-limit', usage.remaining === 0);
     }catch(error){
       el('apiUsage').textContent = 'Background removal usage is currently unavailable';
