@@ -12,7 +12,11 @@ function request(path, data) {
     const headers = data && token ? { "X-CSRF-Token": token } : {};
     return api(path, data, headers, undefined, adminBase);
   }
-  return api("admin/" + path, data, token ? { Authorization: "Bearer " + token } : {});
+  return api(
+    "admin/" + path,
+    data,
+    token ? { Authorization: "Bearer " + token } : {},
+  );
 }
 function switchValue() {
   return maintenance;
@@ -61,10 +65,16 @@ async function refresh() {
       request("site-state"),
     ]);
     if (!token) return;
-    uploads = nodeService ? records.uploads.map(row => ({
-      created: row.created_at, name: row.original_name, type: row.mime_type,
-      original: row.original_bytes, processed: row.processed_bytes, status: row.status
-    })) : records.uploads;
+    uploads = nodeService
+      ? records.uploads.map((row) => ({
+          created: row.created_at,
+          name: row.original_name,
+          type: row.mime_type,
+          original: row.original_bytes,
+          processed: row.processed_bytes,
+          status: row.status,
+        }))
+      : records.uploads;
     logs = requests.logs;
     maintenance = state.maintenance;
     message = state.message;
@@ -87,7 +97,7 @@ async function save(button) {
   }
 }
 function render() {
-  topbar.innerHTML = logo + (n === 10 ? "" : B("Sign out", "logout()", "flat"));
+  topbar.innerHTML = logo + (n === 10 ? "" : B("Sign out", "logout", "flat"));
   if (n === 10) {
     app.innerHTML = authView(10);
     bindLogin(login);
@@ -138,7 +148,7 @@ function render() {
         r.ip,
       ]);
   const table =
-    row("<h2>" + labels[records ? 1 : 2] + "</h2>", B("Refresh", "refresh()")) +
+    row("<h2>" + labels[records ? 1 : 2] + "</h2>", B("Refresh", "refresh")) +
     '<div class="scroll"><table><thead><tr>' +
     headings.map((v) => "<th>" + v + "</th>").join("") +
     "</tr></thead><tbody>" +
@@ -159,16 +169,17 @@ function render() {
         hint("Temporarily pause access for visitors."),
       toggle("maintenance"),
     ) +
-    '<label>Visitor message<textarea maxlength=500 rows=4 oninput="message=this.value" placeholder="Tell visitors when to return">' +
+    '<label>Visitor message<textarea maxlength=500 rows=4 data-message placeholder="Tell visitors when to return">' +
     esc(message) +
     "</textarea></label>" +
-    hint(
-      "When online, the message appears as a banner. ",
-    ) +
-    B("Preview maintenance screen", "previewStatus()") +
-    B("Save status", "save(this)", "primary wide");
+    hint("When online, the message appears as a banner. ") +
+    B("Preview maintenance screen", "previewStatus") +
+    B("Save status", "save", "primary wide");
   app.innerHTML =
-    title(labels[n - 11], "Admin workspace") +
+    title(
+      labels[n - 11],
+      "Admin workspace · Standard local edits are not uploaded or recorded.",
+    ) +
     tabs +
     overview +
     '<div class="panel stack">' +
@@ -181,14 +192,20 @@ function previewStatus() {
     "✳",
     "Back soon.",
     message || "The studio is undergoing maintenance.",
-    B("Back to settings", "render()"),
+    B("Back to settings", "render"),
   );
 }
+const actions = { logout, previewStatus, refresh, render, save };
+app.addEventListener("input", ({ target }) => {
+  if (target.matches("[data-message]")) message = target.value;
+});
 if (nodeService) {
-  request("session").then(session => {
-    token = session.csrfToken;
-    show(11);
-  }).catch(() => render());
+  request("session")
+    .then((session) => {
+      token = session.csrfToken;
+      show(11);
+    })
+    .catch(() => render());
 } else if (token) show(11);
 else render();
 setInterval(() => {

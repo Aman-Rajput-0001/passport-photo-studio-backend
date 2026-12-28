@@ -1,136 +1,24 @@
-# Passport Photo — Background Removal Backend
+# Passport Studio
 
-Chhota sa backend jo remove.bg API (`/v1.0/removebg`) se background remove karwata hai, aur tera
-API key secret rakhta hai (browser mein kabhi expose nahi hota).
+The Render service serves the app and its local processing tools together. Use Node 24, run `npm ci`, then `npm start`. Open http://localhost:8787. Use `npm test` for server regression tests. The server needs no photo API keys for standard editing.
 
-## 1. remove.bg API key lo
+## Print a sheet
 
-1. https://www.remove.bg/api par account banao
-2. API key create karke copy kar lo
+Choose a clear portrait showing one face and all the hair. The first photo downloads the browser tools, including about 27 MB of OpenCV and MediaPipe runtime files. The browser detects eye positions, estimates the foreground and adjusts exposure. Review the edges, skin tone and framing. Use **Edit photo → Framing & rotation** to adjust placement, zoom and angle. If detection fails, use the manual controls or try another photo. If a clean mask cannot be produced, the original background stays visible.
 
-## 2. Local setup
+Check the issuing authority's current rules before submission. The framing is a guide. Review the A4 preview, download the Word file and print at actual size with scaling disabled. A 35 × 45 mm photo is embedded at 413 × 531 pixels with explicit physical dimensions.
 
-```bash
-cd backend
-npm install
-cp .env.example .env
-# .env file kholo aur REMOVE_BG_API_KEY=... wali line mein apna API key daalo
-npm start
-```
+## Privacy and security
 
-Backend `http://localhost:8787` par chalega. Check karne ke liye:
-`http://localhost:8787/health` → `{"ok":true}` dikhna chahiye.
+- Normal editing does not upload a photo or create an upload record. Existing files and historical SQLite records are untouched. Clear the active portrait with Start another photo or reload the tab.
+- The old remove.bg route is retired. API access is same-origin. Admin access requires ADMIN_PATH_SECRET, ADMIN_USERNAME and ADMIN_PASSWORD_HASH in the server environment. Use the existing scrypt format from admin/generate-password-hash.js. HTTPS cookies are automatic on Render. Use an unguessable secret path. Keep secrets out of Git.
+- Optional Gemini editing is for non-official portraits. Set GEMINI_API_KEY, GEMINI_MODEL and a separate random STUDIO_AI_ACCESS_CODE (at least 16 characters) only on the server. Leave them unset to disable. A user must confirm transmission and supply the studio code. A re-encoded, metadata-stripped image goes to Google. Review the result or restore the local photo. Provider availability and billing depend on the Google account. No remote enhancement is applied automatically.
+- Model files are served locally. The main page blocks inline JavaScript and remote connections. OpenCV's dynamic bindings run in a separate short-lived worker with a restricted policy. Library notices are available at /vision/notice.txt.
+- Runtime files in data/ are local to the instance. Admin sessions, throttles and request logs are in memory. Earlier proxy documentation in docs/ describes the previous workflow.
 
-## 3. Secure admin panel
+## Model sources
 
-The panel is hidden behind `ADMIN_PATH_SECRET`; there is no public admin route
-or arbitrary API proxy. Set these values in `.env`:
+- [MediaPipe BlazeFace short range, float16 v1](https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite)
+- [MediaPipe selfie segmentation, float16 v1](https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite)
 
-```text
-ADMIN_USERNAME=your-admin-name
-ADMIN_PASSWORD_HASH=...
-ADMIN_PATH_SECRET=a-long-random-url-safe-secret
-```
-
-Generate a scrypt password hash (the password is never stored by the server):
-
-```bash
-node admin/generate-password-hash.js "use-a-long-unique-password"
-```
-
-Generate a random URL-safe path secret:
-
-```bash
-node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"
-```
-
-Copy both outputs into `.env`, then open `/<ADMIN_PATH_SECRET>/` to sign in.
-Use HTTPS in production and set `ADMIN_COOKIE_SECURE=true`; local HTTP
-development may use `ADMIN_COOKIE_SECURE=false`. Login attempts are rate
-limited and locked after repeated failures. Sessions are server-side and use
-HttpOnly/SameSite cookies, and all admin mutations require CSRF protection.
-
-The panel can view upload metadata (never stored photo paths), recent request
-logs, and publish a visitor message or maintenance overlay. Visitors read the
-small public state response at `GET /api/status`.
-
-## 4. Upload database
-
-Server pehli baar start hote hi `data/passport-photo.sqlite` database aur
-`data/uploads/` folder bana dega. Har upload ka metadata, original photo aur
-remove.bg se bani processed photo save hoti hai. `data/` ko GitHub par commit
-mat karna; production backup, access control aur retention/deletion policy
-zaroor set karna. Passport photos sensitive personal data hain—users ko clear
-consent/privacy notice dikhaye bina long-term storage mat rakhein.
-
-Abhi login nahi hone par `firebase_uid` aur `user_email` blank rahenge. Firebase
-Google Login add karne ke baad frontend se Firebase ID token backend ko dena
-hoga; Firebase Admin SDK se token verify karke hi user identity database mein
-save karni chahiye. Client ke bheje hue email/UID ko blindly trust na karein.
-
-## Optional AI enhancement (Hugging Face first, Gemini fallback)
-
-Hugging Face ko current provider banane ke liye backend ke `.env` mein ye
-configuration add करें:
-
-```text
-HF_API_TOKEN=your_huggingface_token_here
-HF_ENHANCE_MODEL=caidas/swin2SR-classical-sr-x2-64
-```
-
-Gemini ko future fallback ke liye optional rakhein:
-
-```text
-GEMINI_API_KEY=your_gemini_api_key_here
-GEMINI_MODEL=gemini-2.5-flash-image
-```
-
-Upload के बाद **Enhance with AI** button दबाएँ. Provider से आई image पर
-existing background removal, crop और passport-size processing फिर से लागू होती
-है. ध्यान दें: `caidas/swin2SR-classical-sr-x2-64` Hugging Face के free
-`hf-inference` serverless provider पर currently supported नहीं है, इसलिए इसे
-चलाने के लिए dedicated Inference Endpoint चाहिए. जब तक endpoint उपलब्ध न हो,
-frontend अपने local Studio Clarity enhancement पर fallback करता है. Keys
-frontend में कभी न रखें.
-
-## 5. Frontend ko backend se connect karo
-
-## Project samajhne aur debug karne ke guides
-
-- [Architecture guide](./docs/ARCHITECTURE.md): request flow, file
-  responsibilities, and future module structure.
-- [Learning and debugging guide](./docs/LEARNING_GUIDE.md): concepts,
-  commands, status codes, and a repeatable debugging process.
-- [Engineer guide](./docs/ENGINEER_GUIDE.md): deployment map, request flow,
-  configuration, admin panel, database, and feature development workflow.
-
-`passport-photo-word-generator.html` file mein ye line dhundo (upar, script
-ke shuru mein):
-
-```js
-const BACKEND_URL = ''; // e.g. 'https://your-app.onrender.com'
-```
-
-Ismein apne backend ka URL daal do:
-- Local testing ke liye: `'http://localhost:8787'`
-- Production ke liye: jahan deploy karoge wahan ka URL (deployment section dekho)
-
-## 6. Free deployment (production ke liye)
-
-Ye backend kisi bhi free Node hosting par chal jaayega. Sabse aasaan:
-
-**Render.com (free tier)**
-1. Is `backend/` folder ko ek GitHub repo mein push karo
-2. Render.com par "New Web Service" → apna repo select karo
-3. Build command: `npm install`, Start command: `npm start`
-4. Environment tab mein `REMOVE_BG_API_KEY` aur `ALLOWED_ORIGINS` add karo
-5. Deploy hone ke baad mila URL frontend ke `BACKEND_URL` mein daal do
-
-Railway.app aur Fly.io bhi isi tarah free tier par kaam karte hain.
-
-## Notes
-
-- remove.bg API usage account ke credits/rate limits par depend karti hai.
-- Ye backend sirf background-removal ke liye hai. Payment (Razorpay)
-  integration alag se baad mein add karenge — usmein order-create aur
-  signature-verify wale endpoints isi backend mein add ho jaayenge.
+The two model files are in studio-assets/models. Keep npm runtime versions pinned and test both portrait processing and Word export after upgrading.

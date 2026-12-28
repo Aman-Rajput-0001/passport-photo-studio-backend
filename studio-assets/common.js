@@ -2,18 +2,18 @@ const nodeService = document.body.dataset.service === "node";
 const B = (s, a, c = "") =>
     '<button type="button" class="' +
     c +
-    '" onclick="' +
+    '" data-action="' +
     a +
     '">' +
     s +
     "</button>",
-  go = (s, i, c = "") => B(s, "show(" + i + ")", c),
+  go = (s, i, c = "") => B(s, "step:" + i, c),
   row = (a, b, c = "") => '<div class="row ' + c + '">' + a + b + "</div>",
   hint = (s) => "<small>" + s + "</small>",
   title = (a, b) =>
     '<div class="intro"><h1>' + a + "</h1><p>" + b + "</p></div>",
   toggle = (k) =>
-    B("", "flip(this.name)", switchValue(k) ? "switch on" : "switch").replace(
+    B("", "toggle", switchValue(k) ? "switch on" : "switch").replace(
       "<button",
       '<button role="switch" aria-checked="' +
         switchValue(k) +
@@ -38,7 +38,8 @@ function photo(style = "", sample = false) {
 const topbar = document.getElementById("topbar"),
   app = document.getElementById("app"),
   notice = document.getElementById("notice");
-const footer = "<footer>Passport Studio　·　By Aman Singh</footer>";
+const footer =
+  '<footer>Passport Studio　·　By Aman Singh　·　<a href="/vision/notice.txt" target="_blank" rel="noopener">Local tools</a></footer>';
 function esc(value) {
   return String(value ?? "")
     .replaceAll("&", "&amp;")
@@ -144,3 +145,12 @@ function bindLogin(handler) {
     }
   };
 }
+
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-action]");
+  if (!button || button.disabled) return;
+  const [action, param] = button.dataset.action.split(":");
+  if (action === "step") show(Number(param));
+  else if (action === "toggle") flip(button.name);
+  else if (Object.hasOwn(actions, action)) actions[action](button, param);
+});

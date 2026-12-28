@@ -27,9 +27,7 @@ function setup() {
             t +
             hint(x ? x + " × " + y + " mm" : "Set size") +
             "</span>",
-          x
-            ? "w=" + x + ";h=" + y + ";custom=false;render()"
-            : "custom=true;render()",
+          x ? "preset:" + x + "," + y : "custom",
           "choice " + ((custom ? !x : w == x && h == y) ? "on" : ""),
         ),
       )
@@ -46,9 +44,9 @@ function setup() {
               (i ? 140 : 100) +
               ' value="' +
               (i ? h : w) +
-              '" step="0.1" onchange="' +
-              (i ? "h" : "w") +
-              '=Math.min(+this.max,Math.max(10,+this.value));render()"></label>',
+              '" step="0.1" data-dimension="' +
+              i +
+              '"></label>',
           )
           .join("") +
         "</div>"
@@ -58,7 +56,7 @@ function setup() {
       ? '<div class="swatches">' +
         ["#ffffff", "#a9cdea", "#f3f3f3", "#e8eef5"]
           .map((c, i) =>
-            B("", "bg=this.title;render()", bg == c ? "selected" : "").replace(
+            B("", "swatch", bg == c ? "selected" : "").replace(
               "<button",
               '<button aria-label="' +
                 ["White", "Blue", "Grey", "Pale blue"][i] +
@@ -72,7 +70,7 @@ function setup() {
           .join("") +
         '<input type=color aria-label="Custom background" value="' +
         bg +
-        '" onchange="bg=this.value;render()">' +
+        '" data-background>' +
         hint(bg.toUpperCase()) +
         "</div>"
       : "") +
@@ -82,17 +80,14 @@ function setup() {
       "line",
     ) +
     (n == 2
-      ? B("↑　Choose photo", "pick()", "primary wide")
+      ? B("↑　Choose photo", "pick", "primary wide")
       : mainBtn("Preview " + q + " copies　→", 6) + go("Edit photo", 5))
   );
 }
 let custom = false;
 function edit() {
   return (
-    row(
-      "<h2>Adjust photo</h2>",
-      B("Reset", "vals=[0,0,0,16];render()", "flat purple"),
-    ) +
+    row("<h2>Adjust photo</h2>", B("Reset", "resetEdits", "flat purple")) +
     ["Brightness", "Contrast", "Colour", "Sharpness"]
       .map(
         (t, i) =>
@@ -104,16 +99,17 @@ function edit() {
           [30, 20, 20, 40][i] +
           '" value="' +
           vals[i] +
-          '" oninput="vals[' +
+          '" data-edit="' +
           i +
-          "]=+this.value;this.parentNode.querySelector('output').value=this.value;adjust()\"></label>",
+          '"></label>',
       )
       .join("") +
-    B("Auto clarity", "vals=[4,8,4,24];render()") +
-    B("✳　Enhance with AI", "enhance()", "selected") +
-    hint(
-      "Check facial details before printing. AI enhancement sends the photo to the configured provider.",
-    ) +
+    framing() +
+    (localCopy
+      ? B("Restore local photo", "restore", "selected")
+      : gemini
+        ? B("Optional Gemini edit", "enhance", "flat purple")
+        : "") +
     mainBtn("Preview A4 sheet　→", 6)
   );
 }
@@ -164,32 +160,32 @@ function studio() {
     ? '<div class="centered"><h2>Drop your photo here</h2><p>JPG, PNG or WebP · Up to 15 MB</p></div>'
     : sheet
       ? '<div class="center">' +
-        (page > 1 ? B("←", "page--;render()") : "") +
+        (page > 1 ? B("←", "prev") : "") +
         "Page " +
         page +
         " of " +
         total +
-        (page < total ? B("→", "page++;render()") : "") +
+        (page < total ? B("→", "next") : "") +
         "</div>"
-      : B("↺　Change photo", "pick()");
+      : B("↺　Change photo", "pick");
   let side = sheet
     ? '<h2>How many copies?</h2><div class="qty">' +
       [4, 6, 8, 12, 16]
-        .map((x) => B(x, "quantity(" + x + ")", q == x ? "selected" : ""))
+        .map((x) => B(x, "copies:" + x, q == x ? "selected" : ""))
         .join("") +
       "</div>" +
       row(
-        B("−", "quantity(q-1)"),
+        B("−", "minus"),
         '<input aria-label="Copies" type=number min=1 max=80 style="width:45%;text-align:center" value="' +
           q +
-          '" oninput="updateCopies(this)" onchange="this.value=q">' +
-          B("+", "quantity(q+1)"),
+          '" data-copies>' +
+          B("+", "plus"),
       ) +
       row("Photo size", "<b>" + dim + "</b>", "line") +
       row("A4 sheets", "<b>" + total + "</b>") +
       row("File type", "<b>Word (.docx)</b>") +
       '<div class="note"><b>Print at 100% scale</b><br>Turn off “Fit to page” to keep the exact photo size.</div>' +
-      B("↓　Download Word file", "downloadSheet(this)", "primary wide")
+      B("↓　Download Word file", "download", "primary wide")
     : n == 5
       ? edit()
       : setup();
@@ -208,7 +204,7 @@ function studio() {
           ? "Review the size and number of copies before downloading."
           : "Check the framing and background before printing.",
     ) +
-    (warning && removeBg ? '<p class="warning">' + esc(warning) + "</p>" : "") +
+    (warning ? '<p class="warning">' + esc(warning) + "</p>" : "") +
     '<div class="layout"><section class="stage">' +
     row(
       '<span class="micro">' +
@@ -222,12 +218,12 @@ function studio() {
       "wide",
     ) +
     '<div class="art" ' +
-    (first ? 'style="cursor:pointer" onclick="pick()"' : "") +
+    (first ? 'style="cursor:pointer" data-action="pick"' : "") +
     ">" +
     visual +
     "</div>" +
     foot +
-    (first ? B("↑　Choose photo", "pick()", "primary mobile") : "") +
+    (first ? B("↑　Choose photo", "pick", "primary mobile") : "") +
     '</section><section class="panel stack">' +
     side +
     "</section></div>"
@@ -236,169 +232,31 @@ function studio() {
 const MM_TO_EMU = 36000;
 const MM_TO_TWIP = 56.69291338582677;
 const DPI = 300;
-function estimateBackgroundColor(ctx, w, h) {
-  const margin = Math.max(2, Math.round(Math.min(w, h) * 0.03));
-  const rs = [],
-    gs = [],
-    bs = [];
-  const stepX = Math.max(1, Math.round(w / 80));
-  const stepY = Math.max(1, Math.round(h / 80));
-  for (let x = 0; x < w; x += stepX) {
-    let d = ctx.getImageData(x, margin, 1, 1).data;
-    rs.push(d[0]);
-    gs.push(d[1]);
-    bs.push(d[2]);
-    d = ctx.getImageData(x, h - 1 - margin, 1, 1).data;
-    rs.push(d[0]);
-    gs.push(d[1]);
-    bs.push(d[2]);
-  }
-  for (let y = 0; y < h; y += stepY) {
-    let d = ctx.getImageData(margin, y, 1, 1).data;
-    rs.push(d[0]);
-    gs.push(d[1]);
-    bs.push(d[2]);
-    d = ctx.getImageData(w - 1 - margin, y, 1, 1).data;
-    rs.push(d[0]);
-    gs.push(d[1]);
-    bs.push(d[2]);
-  }
-  function median(arr) {
-    const s = [...arr].sort((a, b) => a - b);
-    return s[Math.floor(s.length / 2)];
-  }
-  return [median(rs), median(gs), median(bs)];
-}
 
-function chromaKeyReplace(ctx, w, h, bgColor) {
-  const imgData = ctx.getImageData(0, 0, w, h);
-  const d = imgData.data;
-  const [br, bgc, bb] = bgColor;
-
-  const lowT = 32,
-    highT = 95;
-  for (let i = 0; i < d.length; i += 4) {
-    const r = d[i],
-      g = d[i + 1],
-      b = d[i + 2];
-    const dist = Math.sqrt(
-      (r - br) * (r - br) + (g - bgc) * (g - bgc) + (b - bb) * (b - bb),
-    );
-    let alpha;
-    if (dist <= lowT) alpha = 0;
-    else if (dist >= highT) alpha = 1;
-    else alpha = (dist - lowT) / (highT - lowT);
-    d[i + 3] = Math.round(d[i + 3] * alpha);
-  }
-  ctx.putImageData(imgData, 0, 0);
-}
-function processPhoto(img) {
-  if (!img) return;
-  const canvas = document.createElement("canvas");
-  const pxW = Math.round((w * DPI) / 25.4);
-  const pxH = Math.round((h * DPI) / 25.4);
-  canvas.width = pxW;
-  canvas.height = pxH;
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-
-  const targetAspect = pxW / pxH;
-  const srcAspect = img.width / img.height;
-  let sx, sy, sw, sh;
-  if (srcAspect > targetAspect) {
-    sh = img.height;
-    sw = sh * targetAspect;
-    sy = 0;
-    sx = (img.width - sw) / 2;
-  } else {
-    sw = img.width;
-    sh = sw / targetAspect;
-    sx = 0;
-    const excess = img.height - sh;
-    sy = excess * 0.18;
-  }
-
-  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, pxW, pxH);
-  if (removeBg && fallback)
-    chromaKeyReplace(ctx, pxW, pxH, estimateBackgroundColor(ctx, pxW, pxH));
-  autoEnhance(ctx, pxW, pxH);
+let frame = [100, 0, 0, 0],
+  align = true,
+  gemini = false,
+  localCopy = null;
+function processPhoto() {
+  const pxW = Math.round((w * DPI) / 25.4),
+    pxH = Math.round((h * DPI) / 25.4);
+  const out = Portrait.draw(subject, pxW, pxH, {
+    auto,
+    align,
+    background: removeBg,
+    frame,
+  });
+  const ctx = out.getContext("2d", { willReadFrequently: true });
+  manualEdits(ctx, pxW, pxH);
   ctx.globalCompositeOperation = "destination-over";
-  ctx.fillStyle = removeBg ? bg : "#fff";
+  ctx.fillStyle = removeBg && subject.mask ? bg : "#fff";
   ctx.fillRect(0, 0, pxW, pxH);
-  return canvas;
+  return out;
 }
 function clamp255(v) {
-  return v < 0 ? 0 : v > 255 ? 255 : v;
+  return Math.max(0, Math.min(255, v));
 }
-
-function autoEnhance(ctx, w, h) {
-  if (auto) {
-    let imgData = ctx.getImageData(0, 0, w, h);
-    let d = imgData.data;
-
-    let total = 0;
-    const hist = new Array(256).fill(0);
-    for (let i = 0; i < d.length; i += 4) {
-      if (d[i + 3] < 128) continue;
-      total++;
-      const luminance = Math.round(
-        0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2],
-      );
-      hist[luminance]++;
-    }
-    const clip = total * 0.006;
-    function bounds() {
-      let sum = 0,
-        lo = 0,
-        hi = 255;
-      for (let v = 0; v < 256; v++) {
-        sum += hist[v];
-        if (sum >= clip) {
-          lo = v;
-          break;
-        }
-      }
-      sum = 0;
-      for (let v = 255; v >= 0; v--) {
-        sum += hist[v];
-        if (sum >= clip) {
-          hi = v;
-          break;
-        }
-      }
-      if (hi <= lo) {
-        lo = 0;
-        hi = 255;
-      }
-      return [lo, hi];
-    }
-    const [low, high] = bounds();
-
-    const contrast = 1.04;
-    const saturation = 1.06;
-    for (let i = 0; i < d.length; i += 4) {
-      const originalLuminance =
-        0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-      const normalized = clamp255(
-        ((originalLuminance - low) * 255) / (high - low || 1),
-      );
-      const targetLuminance = (normalized - 128) * contrast + 128;
-      const lift = Math.max(
-        -22,
-        Math.min(22, targetLuminance - originalLuminance),
-      );
-      let r = d[i] + lift,
-        g = d[i + 1] + lift,
-        b = d[i + 2] + lift;
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      r = lum + (r - lum) * saturation;
-      g = lum + (g - lum) * saturation;
-      b = lum + (b - lum) * saturation;
-      d[i] = clamp255(r);
-      d[i + 1] = clamp255(g);
-      d[i + 2] = clamp255(b);
-    }
-    ctx.putImageData(imgData, 0, 0);
-  }
+function manualEdits(ctx, w, h) {
   const manualBrightness = vals[0];
   const manualContrast = vals[1];
   const manualSaturation = vals[2];
@@ -409,17 +267,20 @@ function autoEnhance(ctx, w, h) {
     const factor = 1 + manualContrast / 100;
     p[i] = clamp255(
       (p[i] - lum) * (1 + manualSaturation / 100) +
-        lum * factor +
+        (lum - 128) * factor +
+        128 +
         manualBrightness,
     );
     p[i + 1] = clamp255(
       (p[i + 1] - lum) * (1 + manualSaturation / 100) +
-        lum * factor +
+        (lum - 128) * factor +
+        128 +
         manualBrightness,
     );
     p[i + 2] = clamp255(
       (p[i + 2] - lum) * (1 + manualSaturation / 100) +
-        lum * factor +
+        (lum - 128) * factor +
+        128 +
         manualBrightness,
     );
   }
@@ -611,28 +472,23 @@ let token = localStorage.getItem("passport_auth_token"),
   user,
   original,
   subject,
-  cutout,
   canvas,
   job,
   googleId;
 let warning = "",
   failure = "",
-  fallback = false,
   busy = "",
   statusMessage = "",
   previous = 2;
 const picker = document.getElementById("picker");
-const bearer = () => token ? { Authorization: "Bearer " + token } : {};
+const bearer = () => (token ? { Authorization: "Bearer " + token } : {});
 function switchValue(k) {
-  return k === "auto" ? auto : removeBg;
+  return k === "auto" ? auto : k === "align" ? align : removeBg;
 }
 function flip(k) {
   if (k === "auto") auto = !auto;
-  else {
-    removeBg = !removeBg;
-    if (removeBg && subject && !cutout && !fallback)
-      return prepare(original, false, true);
-  }
+  else if (k === "align") align = !align;
+  else removeBg = !removeBg;
   render();
 }
 function show(i) {
@@ -645,8 +501,11 @@ function show(i) {
   window.scrollTo(0, 0);
 }
 function resetPhoto() {
-  original = subject = cutout = canvas = null;
-  fallback = false;
+  picker.value = "";
+  original = subject = localCopy = canvas = null;
+  frame = [100, 0, 0, 0];
+  align = true;
+
   warning = "";
   vals = [0, 0, 0, 16];
 }
@@ -742,75 +601,77 @@ function cancel() {
   job = null;
   show(previous);
 }
-function enhance() {
-  prepare(original, true);
+
+function restoreLocal() {
+  subject = localCopy;
+  localCopy = null;
+  show(5);
 }
-async function prepare(file, ai = false, reuse = false) {
-  if (job) return;
+async function prepare(file, ai = false) {
+  if (job || maintenance) return;
+  let code;
+  if (ai) {
+    if (
+      !gemini ||
+      !confirm(
+        "Send this portrait to Google Gemini for optional editing? For official IDs, keep the local version.",
+      )
+    )
+      return;
+    code = prompt("Enter the studio access code");
+    if (!code) return;
+  }
   previous = subject ? (n === 8 ? 4 : n) : 2;
   const task = (job = new AbortController());
-  busy = ai ? "Enhancing your photo…" : "Preparing your photo…";
+  busy = ai ? "Requesting Gemini edit…" : "Framing and lighting…";
   show(3);
-  const request = async (path, input, timeout) => {
-    const data = new FormData();
-    data.append("image", input);
-    data.append("widthMm", w);
-    data.append("heightMm", h);
-    data.append("quantity", q);
-    return api(
-      path,
-      data,
-      bearer(),
-      AbortSignal.any([task.signal, AbortSignal.timeout(timeout)]),
-    );
-  };
   try {
     if (!["image/jpeg", "image/png", "image/webp"].includes(file.type))
-      throw new Error("Choose a JPG, PNG or WebP image.");
-    if (file.size > 15 * 1024 * 1024)
-      throw new Error("This file exceeds 15 MB. Choose a smaller image.");
+      throw Error("Choose a JPG, PNG or WebP image.");
+    if (file.size > 15 * 1024 * 1024) throw Error("This file exceeds 15 MB.");
     if (ai) {
-      const enhanced = await request("ai-enhance", file, 120000);
-      file = new File(
-        [enhanced],
-        enhanced.type === "image/jpeg" ? "enhanced.jpg" : "enhanced.png",
-        { type: enhanced.type || "image/png" },
+      const form = new FormData();
+      form.append("image", file);
+      file = await api(
+        "ai-enhance",
+        form,
+        { "X-Studio-Code": code },
+        AbortSignal.any([task.signal, AbortSignal.timeout(75000)]),
       );
     }
-    const image = reuse ? subject : await decode(file);
-    if (task.signal.aborted) return;
-    let mask = null,
-      local = false;
-    if (removeBg) {
-      busy = "Removing background…";
-      render();
-      try {
-        mask = await decode(await request("remove-bg", file, 37000));
-        usageTime = 0;
-      } catch (error) {
-        if (task.signal.aborted) return;
-        if (error.status === 503 && /maintenance/i.test(error.message)) {
-          await checkStatus();
-          if (maintenance) return;
-        }
-        local = true;
-      }
+    const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+    const head = String.fromCharCode(...bytes);
+    const valid =
+      file.type === "image/png"
+        ? head.startsWith("\x89PNG\r\n\x1a\n")
+        : file.type === "image/jpeg"
+          ? head.startsWith("\xff\xd8\xff")
+          : head.startsWith("RIFF") && head.slice(8) === "WEBP";
+    if (!valid) throw Error("Image contents do not match the file type.");
+    const image = await decode(file);
+    if (
+      image.width * image.height > 50000000 ||
+      Math.min(image.width, image.height) < 48
+    )
+      throw Error(
+        "Choose an image between 48 pixels per side and 50 megapixels.",
+      );
+    task.signal.throwIfAborted();
+    const result = await Portrait.analyze(image, task.signal);
+    task.signal.throwIfAborted();
+    if (ai) {
+      localCopy = localCopy || subject;
+    } else {
+      resetPhoto();
+      original = file;
     }
-    if (task.signal.aborted) return;
-    if (!ai && !reuse) resetPhoto();
-    original = file;
-    subject = image;
-    cutout = mask;
-    fallback = local;
-    warning = local
-      ? "Using local background cleanup. Check the edges or turn off Replace background."
-      : "";
+    subject = result;
     show(ai ? 5 : 4);
   } catch (error) {
     if (task.signal.aborted) return;
     if (ai) {
       show(5);
-      notify("Enhancement failed. Your previous photo is still available.");
+      notify(error.message || "Gemini unavailable. Your local photo is safe.");
       return;
     }
     failure = error.message;
@@ -819,9 +680,39 @@ async function prepare(file, ai = false, reuse = false) {
     if (job === task) job = null;
   }
 }
+function framing() {
+  return (
+    '<details class="crop" ' +
+    (!subject.face ? "open" : "") +
+    "><summary>Framing & rotation</summary>" +
+    (subject.face ? row("<b>Auto-align eyes</b>", toggle("align")) : "") +
+    ["Zoom %", "Horizontal", "Vertical", "Rotation °"]
+      .map(
+        (label, i) =>
+          "<label>" +
+          row(label, "<output>" + frame[i] + "</output>") +
+          '<input aria-label="' +
+          label +
+          '" type="range" min="' +
+          [75, -40, -40, -30][i] +
+          '" max="' +
+          [250, 40, 40, 30][i] +
+          '" step="' +
+          (i === 3 ? 0.5 : 1) +
+          '" value="' +
+          frame[i] +
+          '" data-frame="' +
+          i +
+          '"></label>',
+      )
+      .join("") +
+    B("Reset framing", "resetFrame", "flat purple") +
+    "</details>"
+  );
+}
 function adjust() {
   if (!subject) return;
-  canvas = processPhoto(removeBg && cutout ? cutout : subject);
+  canvas = processPhoto();
 
   paintPreview();
 }
@@ -896,7 +787,7 @@ function render() {
     steps +
     (active
       ? '<div class="center">' +
-        B("Sign out", "signOut()", "flat hide") +
+        B("Sign out", "signout", "flat hide") +
         '<span class="avatar" title="' +
         esc(user.name) +
         '">' +
@@ -913,15 +804,17 @@ function render() {
     app.innerHTML = hero(
       "✳",
       busy,
-      "Please keep this window open.",
-      B("Cancel", "cancel()"),
+      busy.includes("Gemini")
+        ? "Keep this window open."
+        : "First use downloads the local tools. Please keep this window open.",
+      B("Cancel", "cancel"),
     );
   else if (n === 7)
     app.innerHTML = hero(
       "✓",
       "Your sheet is ready.",
       q + " copies · " + w + " × " + h + " mm · A4. Print at 100% scale.",
-      B("Start another photo", "resetPhoto();show(2)", "primary") +
+      B("Start another photo", "restart", "primary") +
         go("Back to print preview", 6),
     );
   else if (n === 8)
@@ -929,7 +822,7 @@ function render() {
       "!",
       "Could not open photo",
       failure,
-      B("Choose another photo", "pick()", "primary") +
+      B("Choose another photo", "pick", "primary") +
         go("Back", subject ? 4 : 2),
     );
   else if (n === 9)
@@ -937,18 +830,45 @@ function render() {
       "✳",
       "Back soon.",
       statusMessage || "The studio is undergoing maintenance.",
-      B("Try again", "location.reload()", "primary"),
+      B("Try again", "reload", "primary"),
     );
   else {
-    if (subject) canvas = processPhoto(removeBg && cutout ? cutout : subject);
+    if (subject) {
+      warning = [
+        ...subject.notes,
+        removeBg && !subject.mask
+          ? "Background retained. Check the photo or select another portrait."
+          : "",
+        localCopy
+          ? "Gemini edit. Review identity or restore the local photo."
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      canvas = processPhoto();
+    }
     app.innerHTML =
       studio() + footer + '<small id="usage" class="centered"></small>';
     if (subject) paintPreview();
-    displayUsage();
+    document.getElementById("usage").textContent = localCopy
+      ? "Optional Gemini edit"
+      : subject
+        ? [
+            subject.face && align ? "Eyes aligned" : "Manual framing",
+            removeBg && subject.mask
+              ? "Background removed"
+              : "Original background",
+            auto ? "Light balanced" : "Manual lighting",
+            "300 DPI",
+          ].join(" · ")
+        : "Standard processing stays on this device.";
   }
 }
 async function checkStatus() {
   const state = await api("status");
+  const changed = gemini !== (state.gemini === true);
+  gemini = state.gemini === true;
+  if (changed && n === 5 && !state.maintenance) render();
   statusMessage = state.message;
   if (state.maintenance) {
     maintenance = true;
@@ -957,7 +877,8 @@ async function checkStatus() {
   } else if (maintenance) {
     maintenance = false;
     show(user ? (subject ? 4 : 2) : 0);
-  } else if (statusMessage) notify(statusMessage);
+  } else if (statusMessage && notice.textContent !== statusMessage)
+    notify(statusMessage);
 }
 async function start() {
   if (nodeService) {
@@ -979,27 +900,77 @@ async function start() {
   checkStatus().catch(() => {});
   setInterval(() => checkStatus().catch(() => {}), 60000);
 }
-let usageText = "",
-  usageTime = 0;
-async function displayUsage() {
-  if (Date.now() - usageTime > 60000) {
-    usageTime = Date.now();
-    try {
-      const { removeBg: data } = await api("usage");
-      usageText = data.error
-        ? ""
-        : "remove.bg · " +
-          data.used +
-          " / " +
-          data.limit +
-          " used · " +
-          data.remaining +
-          " left";
-    } catch {
-      usageText = "";
-    }
+const actions = {
+  pick,
+  cancel,
+  signout: signOut,
+  restore: restoreLocal,
+  restart: () => {
+    resetPhoto();
+    show(2);
+  },
+  reload: () => location.reload(),
+  swatch: (button) => {
+    bg = button.title;
+    render();
+  },
+  custom: () => {
+    custom = true;
+    render();
+  },
+  preset: (_, param) => {
+    [w, h] = param.split(",").map(Number);
+    custom = false;
+    render();
+  },
+  plus: () => quantity(q + 1),
+  minus: () => quantity(q - 1),
+  copies: (_, param) => quantity(+param),
+  prev: () => {
+    page--;
+    render();
+  },
+  next: () => {
+    page++;
+    render();
+  },
+  download: downloadSheet,
+  enhance: () => prepare(original, true),
+  resetEdits: () => {
+    vals = [0, 0, 0, 16];
+    render();
+  },
+  resetFrame: () => {
+    frame = [100, 0, 0, 0];
+    align = true;
+    render();
+  },
+};
+app.addEventListener("input", ({ target }) => {
+  const data = target.dataset;
+  if ("copies" in data) updateCopies(target);
+  if ("edit" in data || "frame" in data) {
+    if ("edit" in data) vals[+data.edit] = +target.value;
+    else frame[+data.frame] = +target.value;
+    target.closest("label").querySelector("output").value = target.value;
+    adjust();
   }
-  const output = document.getElementById("usage");
-  if (output) output.textContent = usageText;
-}
+});
+app.addEventListener("change", ({ target }) => {
+  const data = target.dataset;
+  if ("copies" in data) target.value = q;
+  if ("background" in data) {
+    bg = target.value;
+    render();
+  }
+  if ("dimension" in data) {
+    const value = Math.min(
+      +target.max,
+      Math.max(10, Math.round(+target.value * 10) / 10),
+    );
+    if (+data.dimension) h = value;
+    else w = value;
+    render();
+  }
+});
 start();

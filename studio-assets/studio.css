@@ -743,3 +743,29 @@ button:disabled {
     margin-top: 20px;
   }
 }
+.crop {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 12px 16px;
+}
+.crop summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.crop[open] summary {
+  margin-bottom: 16px;
+}
+.crop label {
+  display: block;
+  margin-top: 10px;
+}
+@media (min-width: 901px) {
+  .layout {
+    align-items: start;
+  }
+  .stage {
+    position: sticky;
+    top: 10px;
+    min-height: clamp(490px, 66vh, 660px);
+  }
+}

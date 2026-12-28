@@ -83,7 +83,7 @@ function createAdminRouter({ basePath, listUploads, getLogs, getSiteState, setSi
   });
 
   function cookieOptions() {
-    return `Path=/; HttpOnly; SameSite=Strict${secureCookies ? '; Secure' : ''}`;
+    return `Path=${basePath}; HttpOnly; SameSite=Strict${secureCookies ? '; Secure' : ''}`;
   }
 
   function issueSession(res) {
@@ -125,8 +125,8 @@ function createAdminRouter({ basePath, listUploads, getLogs, getSiteState, setSi
     next();
   }
 
-  function loginKey(req, username) {
-    return `${req.ip || 'unknown'}:${String(username || '').slice(0, 128).toLowerCase()}`;
+  function loginKey(req) {
+    return req.ip || 'unknown';
   }
 
   function isLocked(key) {
@@ -162,8 +162,8 @@ function createAdminRouter({ basePath, listUploads, getLogs, getSiteState, setSi
   router.post('/api/login', (req, res) => {
     const username = typeof req.body?.username === 'string' ? req.body.username : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const key = loginKey(req, username);
-    if (isLocked(key)) return res.status(429).json({ error: 'Too many failed attempts. Try again later.' });
+    const key = loginKey(req);
+    if (isLocked(key) || loginAttempts.size >= 5000) return res.status(429).json({ error: 'Too many failed attempts. Try again later.' });
 
     const valid = Boolean(adminUsername && passwordHash && safeEqual(username, adminUsername)
       && verifyPassword(password, passwordHash));
