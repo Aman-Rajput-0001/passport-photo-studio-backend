@@ -57,6 +57,8 @@ function createAdminRouter({ basePath, listUploads, getLogs, getSiteState, setSi
   const adminUsername = process.env.ADMIN_USERNAME;
   const passwordHash = process.env.ADMIN_PASSWORD_HASH;
   const adminDir = path.join(__dirname);
+  const adminPage = fs.readFileSync(path.join(adminDir, 'index.html'), 'utf8')
+    .replace('<body>', '<body data-service="node">');
   const cleanupTimer = setInterval(() => {
     const now = Date.now();
     for (const [id, session] of sessions) {
@@ -152,7 +154,7 @@ function createAdminRouter({ basePath, listUploads, getLogs, getSiteState, setSi
   router.use(express.json({ limit: '20kb' }));
 
   router.get('/', (req, res) => {
-    res.sendFile(path.join(adminDir, 'index.html'));
+    res.type('html').send(adminPage);
   });
   router.get('/app.js', (req, res) => res.sendFile(path.join(adminDir, 'app.js')));
   router.get('/style.css', (req, res) => res.sendFile(path.join(adminDir, 'style.css')));

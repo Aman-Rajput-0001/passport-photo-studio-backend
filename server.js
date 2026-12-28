@@ -45,6 +45,14 @@ const ALLOWED_ORIGINS = (
   .map(s => s.trim());
 
 const app = express();
+
+// The existing Node service provides public photo tools and cookie-based admin access.
+const studioPage = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8')
+  .replace('<body>', '<body data-service="node">');
+app.use('/studio-assets', express.static(path.join(__dirname, 'studio-assets')));
+app.get(['/', '/index.html', '/passport-photo-word-generator.html'], (req, res) => {
+  res.set('Cache-Control', 'no-cache').type('html').send(studioPage);
+});
 console.log('[SERVER] Developer: Aman Singh');
 
 // -------------------------------
