@@ -5,7 +5,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const multer = require("multer");
 const sharp = require("sharp");
-require("dotenv").config();
+require("dotenv").config({ path: [".env.local", ".env"] });
 const { listUploads } = require("./database");
 const { createAdminRouter } = require("./admin/router");
 const app = express();
@@ -21,18 +21,14 @@ const enabled =
   access.length >= 16 &&
   /^[a-z0-9.-]{1,100}$/i.test(model);
 const logs = [];
-const stateFile = path.join(
-  (process.env.NODE_ENV === "test" && process.env.STUDIO_TEST_DIR) ||
-    path.join(__dirname, "data"),
-  "site-state.json",
-);
-let state = { maintenance: false, message: "" };
-if (fs.existsSync(stateFile)) {
+const store = require("./site-store").createStore();
+async function withSettings(req, res, next) {
   try {
-    state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    req.siteSettings = await store.read();
   } catch {
-    state = { maintenance: true, message: "Studio temporarily unavailable." };
+    return res.status(503).json({ error: "Studio settings unavailable." });
   }
+  next();
 }
 app.disable("x-powered-by");
 if (process.env.RENDER === "true") app.set("trust proxy", 1);
@@ -115,13 +111,13 @@ app.get("/vision/opencv.js", (_, res) =>
   ),
 );
 app.get("/health", (_, res) => res.json({ ok: true }));
-app.get("/api/status", (_, res) => res.json({ ...state, gemini: enabled }));
+app.get("/api/status", withSettings, (req, res) =>
+  res.json({ ...req.siteSettings, gemini: enabled }),
+);
 app.post("/api/remove-bg", (_, res) =>
-  res
-    .status(410)
-    .json({
-      error: "Background removal now runs on your device. Reload the studio.",
-    }),
+  res.status(410).json({
+    error: "Background removal now runs on your device. Reload the studio.",
+  }),
 );
 
 // Only the optional, explicitly authorized enhancement accepts an image.
@@ -146,7 +142,7 @@ let reset = 0,
   requests = 0,
   inflight = 0;
 function guard(req, res, next) {
-  if (state.maintenance || !enabled)
+  if (!enabled)
     return res
       .status(503)
       .json({ error: "Gemini unavailable. Use local clarity." });
@@ -194,75 +190,88 @@ async function clean(buffer, mime) {
     .jpeg({ quality: 95 })
     .toBuffer();
 }
-app.post("/api/ai-enhance", guard, upload.single("image"), async (req, res) => {
-  let image;
-  try {
-    image = await clean(req.file.buffer, req.file.mimetype);
-  } catch {
-    return res
-      .status(400)
-      .json({
+app.post(
+  "/api/ai-enhance",
+  guard,
+  withSettings,
+  (req, res, next) => {
+    if (req.siteSettings.maintenance)
+      return res.status(503).json({ error: "Studio is under maintenance." });
+    next();
+  },
+  upload.single("image"),
+  async (req, res) => {
+    let image;
+    try {
+      image = await clean(req.file.buffer, req.file.mimetype);
+    } catch {
+      return res.status(400).json({
         error: "Choose a valid single JPEG, PNG or WebP up to 24 megapixels.",
       });
-  }
-  const abort = new AbortController();
-  res.on("close", () => abort.abort());
-  try {
-    const response = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/" +
-        model +
-        ":generateContent",
-      {
-        method: "POST",
-        redirect: "error",
-        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(60000)]),
-        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                {
-                  text: "Correct light and white balance gently. Preserve identity, natural skin, facial geometry, expression, hair, clothing, pose and composition. No beauty edits. Return one image.",
-                },
-                {
-                  inlineData: {
-                    mimeType: "image/jpeg",
-                    data: image.toString("base64"),
-                  },
-                },
-              ],
-            },
-          ],
-          generationConfig: { responseModalities: ["TEXT", "IMAGE"] },
-        }),
-      },
-    );
-    if (response.status === 429)
-      return res
-        .status(429)
-        .json({ error: "Gemini quota unavailable. Local photo retained." });
-    if (!response.ok) throw Error();
-    const chunks = [];
-    let length = 0;
-    for await (const chunk of response.body) {
-      length += chunk.length;
-      if (length > 24000000) throw Error();
-      chunks.push(chunk);
     }
-    const parts = JSON.parse(Buffer.concat(chunks)).candidates[0].content.parts;
-    const result = parts.find((p) => p.inlineData?.data).inlineData;
-    const output = await clean(
-      Buffer.from(result.data, "base64"),
-      result.mimeType,
-    );
-    res.type("image/jpeg").send(output);
-  } catch {
-    if (!res.destroyed)
-      res
-        .status(502)
-        .json({ error: "Gemini unavailable. Local photo retained." });
-  }
-});
+    const abort = new AbortController();
+    res.on("close", () => abort.abort());
+    try {
+      const response = await fetch(
+        "https://generativelanguage.googleapis.com/v1beta/models/" +
+          model +
+          ":generateContent",
+        {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(60000)]),
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": key,
+          },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {
+                    text: "Correct light and white balance gently. Preserve identity, natural skin, facial geometry, expression, hair, clothing, pose and composition. No beauty edits. Return one image.",
+                  },
+                  {
+                    inlineData: {
+                      mimeType: "image/jpeg",
+                      data: image.toString("base64"),
+                    },
+                  },
+                ],
+              },
+            ],
+            generationConfig: { responseModalities: ["TEXT", "IMAGE"] },
+          }),
+        },
+      );
+      if (response.status === 429)
+        return res
+          .status(429)
+          .json({ error: "Gemini quota unavailable. Local photo retained." });
+      if (!response.ok) throw Error();
+      const chunks = [];
+      let length = 0;
+      for await (const chunk of response.body) {
+        length += chunk.length;
+        if (length > 24000000) throw Error();
+        chunks.push(chunk);
+      }
+      const parts = JSON.parse(Buffer.concat(chunks)).candidates[0].content
+        .parts;
+      const result = parts.find((p) => p.inlineData?.data).inlineData;
+      const output = await clean(
+        Buffer.from(result.data, "base64"),
+        result.mimeType,
+      );
+      res.type("image/jpeg").send(output);
+    } catch {
+      if (!res.destroyed)
+        res
+          .status(502)
+          .json({ error: "Gemini unavailable. Local photo retained." });
+    }
+  },
+);
 if (/^[a-z0-9_-]{8,128}$/i.test(adminPath)) {
   app.use(
     "/" + adminPath,
@@ -270,17 +279,8 @@ if (/^[a-z0-9_-]{8,128}$/i.test(adminPath)) {
       basePath: "/" + adminPath,
       listUploads,
       getLogs: (limit) => logs.slice(-limit).reverse(),
-      getSiteState: () => state,
-      setSiteState: (next) => {
-        const update = {
-          maintenance: next.maintenance === true,
-          message: String(next.message || "").slice(0, 500),
-          updatedAt: new Date().toISOString(),
-        };
-        fs.writeFileSync(stateFile, JSON.stringify(update), { mode: 0o600 });
-        state = update;
-        return state;
-      },
+      getSiteState: store.read,
+      setSiteState: store.write,
       secureCookies:
         process.env.RENDER === "true" ||
         process.env.NODE_ENV === "production" ||
@@ -294,11 +294,23 @@ app.use((err, req, res, next) => {
     err instanceof multer.MulterError ||
     err.status === 400 ||
     err.status === 413;
-  res
-    .status(invalid ? 400 : 500)
-    .json({
-      error: invalid ? "Invalid request or file too large." : "Request failed.",
-    });
+  res.status(invalid ? 400 : 500).json({
+    error: invalid ? "Invalid request or file too large." : "Request failed.",
+  });
 });
-if (require.main === module) app.listen(process.env.PORT || 8787);
+if (require.main === module) {
+  store
+    .initialize()
+    .then(() => {
+      const server = app.listen(process.env.PORT || 8787);
+      process.once("SIGTERM", () => server.close(() => store.close()));
+    })
+    .catch(() => {
+      console.error(
+        "Studio database initialization failed. Check DATABASE_URL and schema permissions.",
+      );
+      process.exitCode = 1;
+      store.close();
+    });
+}
 module.exports = app;

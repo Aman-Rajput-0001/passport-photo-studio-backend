@@ -6,3 +6,8 @@ data/*.sqlite-*
 data/admin-sessions/
 data/site-state.json
 node_modules/
+
+.env.*
+!.env.example
+.neon
+.neon/

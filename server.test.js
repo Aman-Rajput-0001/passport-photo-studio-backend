@@ -76,6 +76,21 @@ test("admin cookies are scoped, CSRF required, logout revokes access", async () 
     403,
   );
   headers["X-CSRF-Token"] = (await login.json()).csrfToken;
+  const settings = "/testadmin123/api/site-state";
+  const saved = await get(settings, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ maintenance: false, message: "Test notice" }),
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(
+    (await (await get("/api/status")).json()).message,
+    "Test notice",
+  );
+  assert.equal(
+    (await (await get(settings, { headers })).json()).message,
+    "Test notice",
+  );
   assert.equal(
     (await get("/testadmin123/api/logout", { method: "POST", headers })).status,
     200,

@@ -199,17 +199,17 @@ function createAdminRouter({ basePath, listUploads, getLogs, getSiteState, setSi
     res.json({ logs: getLogs(limit) });
   });
 
-  router.get('/api/site-state', requireSession, (req, res) => {
-    res.json(getSiteState());
+  router.get('/api/site-state', requireSession, async (req, res) => {
+    try { res.json(await getSiteState()); } catch { res.status(503).json({ error: 'Settings unavailable' }); }
   });
 
-  router.post('/api/site-state', requireSession, requireCsrf, (req, res) => {
+  router.post('/api/site-state', requireSession, requireCsrf, async (req, res) => {
     if (typeof req.body?.maintenance !== 'boolean' || typeof req.body?.message !== 'string') {
       return res.status(400).json({ error: 'maintenance must be boolean and message must be text' });
     }
     const message = req.body.message.trim().slice(0, 500);
-    const state = setSiteState({ maintenance: req.body.maintenance, message });
-    res.json(state);
+    try { res.json(await setSiteState({ maintenance: req.body.maintenance, message })); }
+    catch { res.status(503).json({ error: 'Settings could not be saved' }); }
   });
 
   return router;

@@ -22,3 +22,11 @@ Check the issuing authority's current rules before submission. The framing is a 
 - [MediaPipe selfie segmentation, float16 v1](https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite)
 
 The two model files are in studio-assets/models. Keep npm runtime versions pinned and test both portrait processing and Word export after upgrading.
+
+## Neon PostgreSQL
+
+The Node server reads DATABASE_URL from the environment, then .env.local and .env in that order. Never commit credentials. Set the pooled DATABASE_URL as a private Render environment variable for the deployed service. The local Neon CLI link and credentials stay on this machine.
+
+At startup the app creates passport_studio.site_settings if needed. The first initialization seeds maintenance mode and the visitor message from the existing local settings if present. It never replaces an existing database row on restart. Without DATABASE_URL the previous file storage remains available. A configured database failure does not silently switch writes to disk. Historical SQLite upload records remain local. No photo data, OAuth users or login records are added to Neon.
+
+Run npm run db:check to initialize the settings table and verify a write inside a rolled-back transaction. npm test uses isolated local settings. If a local resolver cannot find the Neon host, NEON_DNS_FALLBACK=true enables a Google DNS-over-HTTPS lookup for the Neon hostname after a local DNS failure. TLS hostname verification remains enabled.
