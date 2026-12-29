@@ -29,7 +29,10 @@ button {
   background: white;
   font-weight: 600;
   padding: 12px 17px;
-  transition: border-color 160ms, background-color 160ms, color 160ms;
+  transition:
+    border-color 160ms,
+    background-color 160ms,
+    color 160ms;
 }
 button:enabled:hover {
   border-color: var(--p);
@@ -772,8 +775,11 @@ button:disabled {
 /* Keep the photo itself still while editing. Only the sample print moves. */
 @media (prefers-reduced-motion: no-preference) {
   button {
-    transition: transform 150ms ease-out, border-color 160ms,
-      background-color 160ms, color 160ms;
+    transition:
+      transform 150ms ease-out,
+      border-color 160ms,
+      background-color 160ms,
+      color 160ms;
   }
   button:enabled:active {
     transform: scale(0.97);
@@ -783,17 +789,17 @@ button:disabled {
   .enter > .hero,
   :is(main.auth, main.enter) .stage,
   :is(main.auth, main.enter) .panel:not(.hero) {
-    animation: studio-rise 280ms cubic-bezier(.2,.75,.3,1) backwards;
+    animation: studio-rise 280ms cubic-bezier(0.2, 0.75, 0.3, 1) backwards;
   }
   :is(main.auth, main.enter) .panel:not(.hero) {
     animation-delay: 55ms;
   }
   :is(main.auth, main.enter) .frame {
-    animation: print-land 540ms cubic-bezier(.2,.8,.25,1) backwards;
+    animation: print-land 540ms cubic-bezier(0.2, 0.8, 0.25, 1) backwards;
   }
   :is(main.auth, main.enter) .tag,
   .complete .big {
-    animation: stamp 360ms 160ms cubic-bezier(.2,.85,.35,1.4) backwards;
+    animation: stamp 360ms 160ms cubic-bezier(0.2, 0.85, 0.35, 1.4) backwards;
   }
   .enter .paper {
     animation: studio-rise 320ms 65ms ease-out backwards;
@@ -807,8 +813,10 @@ button:disabled {
   .switch.switched.on::before {
     animation-name: switch-on;
   }
-  .frame, .frame::after, .choice i {
-    transition: transform 260ms cubic-bezier(.2,.75,.25,1);
+  .frame,
+  .frame::after,
+  .choice i {
+    transition: transform 260ms cubic-bezier(0.2, 0.75, 0.25, 1);
   }
   .stage.drag .frame {
     transform: translateY(-6px) rotate(0deg) scale(1.03);
@@ -829,25 +837,81 @@ button:disabled {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  button { transition: none; }
+  button {
+    transition: none;
+  }
 }
 @keyframes studio-rise {
-  from { opacity: 0; transform: translateY(10px); }
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
 }
 @keyframes print-land {
-  from { opacity: 0; transform: translateY(20px) rotate(-13deg) scale(.96); }
-  72% { transform: translateY(-3px) rotate(-6deg); }
+  from {
+    opacity: 0;
+    transform: translateY(20px) rotate(-13deg) scale(0.96);
+  }
+  72% {
+    transform: translateY(-3px) rotate(-6deg);
+  }
 }
 @keyframes stamp {
-  from { opacity: 0; scale: .7; }
+  from {
+    opacity: 0;
+    scale: 0.7;
+  }
 }
 @keyframes develop {
-  from { transform: rotate(-9deg); }
-  to { transform: rotate(351deg); }
+  from {
+    transform: rotate(-9deg);
+  }
+  to {
+    transform: rotate(351deg);
+  }
 }
 @keyframes switch-on {
-  from { transform: translateX(-19px); }
+  from {
+    transform: translateX(-19px);
+  }
 }
 @keyframes switch-off {
-  from { transform: translateX(19px); }
+  from {
+    transform: translateX(19px);
+  }
+}
+
+.console-link {
+  font-weight: 650;
+  text-decoration: none;
+  color: var(--p);
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: #eeeaff;
+}
+.broadcasts:not(:empty) {
+  max-width: 1190px;
+  margin: 12px auto;
+  padding: 0 4%;
+  overflow-wrap: anywhere;
+}
+.broadcasts > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 6px 0;
+  gap: 10px;
+}
+@media (max-width: 520px) {
+  header .center button.flat {
+    padding: 5px;
+    font-size: 13px;
+  }
+  .console-link {
+    padding: 5px;
+    font-size: 13px;
+  }
+  header {
+    height: auto;
+  }
 }

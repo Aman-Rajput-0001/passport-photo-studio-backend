@@ -12,7 +12,10 @@ const code = crypto.randomBytes(24).toString("hex");
 const key = "test-provider-credential";
 Object.assign(process.env, {
   NODE_ENV: "test",
+  STUDIO_RUNTIME_ONLY: "false",
   RENDER: "false",
+  ADMIN_OWNER_SUB: "abc",
+  ADMIN_MFA_KEY: crypto.randomBytes(32).toString("base64"),
   ADMIN_USERNAME: "desk",
   ADMIN_PATH_SECRET: "testadmin123",
   ADMIN_COOKIE_SECURE: "false",
@@ -30,28 +33,24 @@ Object.assign(process.env, {
   STUDIO_TEST_DIR: scratch,
 });
 process.env.GOOGLE_CLIENT_ID = "test.apps.googleusercontent.com";
-const sessions = new Map();
 const storeModule = require("./site-store");
-const createStore = storeModule.createStore;
-storeModule.createStore = () => ({
-  ...createStore(),
-  identity: {
-    login: async (p, id) => sessions.set(id, { name: p.name, email: p.email }),
-    lookup: async (id) => sessions.get(id),
-    logout: async (id) => sessions.delete(id),
-  },
-});
+const pool = require("./test-pool")();
+const store = storeModule.createStore(process.env, pool);
+storeModule.createStore = () => store;
 const app = require("./server");
 let accountCookie;
 
 let server, url;
 before(async () => {
+  await store.initialize();
+  await store.initialize();
   server = app.listen(0, "127.0.0.1");
   await require("node:events").once(server, "listening");
   url = "http://127.0.0.1:" + server.address().port;
 });
-after(() => {
-  server.close();
+after(async () => {
+  server?.close();
+  await pool.end();
 });
 const get = (route, opts = {}) =>
   fetch(url + route, {
@@ -61,7 +60,7 @@ const get = (route, opts = {}) =>
       cookie: [accountCookie, opts.headers?.cookie].filter(Boolean).join("; "),
     },
   });
-async function loginWithMock(t) {
+async function loginWithMock(t, sub = "abc", expected = 200) {
   const config = await get("/api/auth/config");
   const { clientId, nonce } = await config.json();
   const cookie = config.headers.get("set-cookie").split(";")[0];
@@ -72,7 +71,7 @@ async function loginWithMock(t) {
       assert.equal(audience, clientId);
       return {
         getPayload: () => ({
-          sub: "abc",
+          sub,
           email: "user@example.org",
           email_verified: true,
           iss: "https://accounts.google.com",
@@ -89,7 +88,8 @@ async function loginWithMock(t) {
     body: JSON.stringify({ credential: "mock" }),
   });
   verify.mock.restore();
-  assert.equal(result.status, 200);
+  assert.equal(result.status, expected);
+  if (expected !== 200) return;
   return result.headers
     .getSetCookie()
     .find((s) => s.startsWith("studio_session="))
@@ -100,7 +100,6 @@ test("mandatory Google session, verification and revocation", async (t) => {
     "/",
     "/index.html",
     "/passport-photo-word-generator.html",
-    "/testadmin123",
   ]) {
     const html = await (await get(path)).text();
     assert.match(html, /login.js/);
@@ -110,7 +109,6 @@ test("mandatory Google session, verification and revocation", async (t) => {
     "/api/auth/me",
     "/studio-assets/studio.js",
     "/vision/tasks.mjs",
-    "/testadmin123/api/logs",
   ])
     assert.equal((await get(path)).status, 401);
   assert.equal((await get("/api/ai-enhance", { method: "POST" })).status, 401);
@@ -124,6 +122,19 @@ test("mandatory Google session, verification and revocation", async (t) => {
     ).status,
     400,
   );
+  assert.equal((await get("/testadmin123/")).status, 404);
+  accountCookie = await loginWithMock(t, "guest");
+  for (const part of [
+    "",
+    "app.js",
+    "api/session",
+    "api/uploads",
+    "api/users",
+    "api/overview",
+    "api/security",
+  ])
+    assert.equal((await get("/testadmin123/" + part)).status, 404);
+  assert.doesNotMatch(await (await get("/")).text(), /testadmin123/);
   accountCookie = await loginWithMock(t);
   assert.equal((await get("/api/auth/me")).status, 200);
   const home = await get("/");
@@ -131,13 +142,23 @@ test("mandatory Google session, verification and revocation", async (t) => {
   const markup = await home.text();
   assert.match(markup, /data-account="Demo"/);
   assert.doesNotMatch(markup, /jszip\.min\.js|user@example\.org/);
-  for (const asset of ["/vision/tasks.mjs", "/studio-assets/models/face.tflite", "/vision/opencv.js"]) {
+  for (const asset of [
+    "/vision/tasks.mjs",
+    "/studio-assets/models/face.tflite",
+    "/vision/opencv.js",
+  ]) {
     const response = await get(asset, { method: "HEAD" });
     assert.equal(response.status, 200);
-    assert.match(response.headers.get("cache-control"), /private, max-age=86400/);
+    assert.match(
+      response.headers.get("cache-control"),
+      /private, max-age=86400/,
+    );
   }
   assert.equal((await get("/api/auth/logout", { method: "POST" })).status, 200);
-  assert.equal((await get("/vision/opencv.js", { method: "HEAD" })).status, 401);
+  assert.equal(
+    (await get("/vision/opencv.js", { method: "HEAD" })).status,
+    401,
+  );
   assert.equal((await get("/api/auth/me")).status, 401);
   accountCookie = await loginWithMock(t);
 });
@@ -163,26 +184,186 @@ test("normal processing needs no remote upload", async () => {
   assert.equal((await get("/testadmin123/api/uploads")).status, 401);
 });
 test("admin cookies are scoped, CSRF required, logout revokes access", async () => {
-  const login = await get("/testadmin123/api/login", {
+  const enroll = await get("/testadmin123/api/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username: "desk", password }),
   });
+  const enrollment = await enroll.json();
+  assert.equal(enrollment.setup, true);
+  const otp = new (require("otpauth").TOTP)({
+    secret: enrollment.secret,
+  }).generate();
+  const login = await get("/testadmin123/api/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "desk", password, code: otp }),
+  });
   assert.equal(login.status, 200);
   const cookie = login.headers.get("set-cookie");
-  assert.match(cookie, /Path=\/testadmin123; HttpOnly; SameSite=Strict/);
-  const headers = { cookie: cookie.split(";")[0] };
-  assert.equal((await get("/testadmin123/api/logs", { headers })).status, 200);
+  assert.match(
+    cookie,
+    /Path=\/testadmin123; Expires=[^;]+; HttpOnly; SameSite=Strict/,
+  );
+  const headers = {
+    cookie: cookie.split(";")[0],
+    "Content-Type": "application/json",
+  };
+  assert.equal((await get("/testadmin123/api/logs", { headers })).status, 404);
+  for (const endpoint of [
+    "overview?start=2026-01-01&end=2026-01-08",
+    "users",
+    "uploads",
+    "security",
+    "health",
+    "site-state",
+  ])
+    assert.equal(
+      (await get("/testadmin123/api/" + endpoint, { headers })).status,
+      200,
+      endpoint,
+    );
   assert.equal(
-    (await get("/testadmin123/api/logout", { method: "POST", headers })).status,
+    (
+      await get("/testadmin123/api/logout", {
+        method: "POST",
+        headers,
+        body: "{}",
+      })
+    ).status,
     403,
   );
-  headers["X-CSRF-Token"] = (await login.json()).csrfToken;
+  const proof = await login.json();
+  headers["X-CSRF-Token"] = proof.csrfToken;
+  assert.equal(proof.codes.length, 8);
+  const post = (route, body) =>
+    get("/testadmin123/api/" + route, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "desk", password, ...body }),
+    });
+  assert.equal((await post("login", { code: otp })).status, 401);
+  assert.equal(
+    (
+      await post("users", {
+        id: "guest",
+        action: "block",
+        code: proof.codes[1],
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await pool.query(
+        "SELECT count(*)::int n FROM passport_studio.google_sessions WHERE google_sub='guest'",
+      )
+    ).rows[0].n,
+    0,
+  );
+  assert.equal(
+    (
+      await pool.query(
+        "SELECT blocked FROM passport_studio.google_users WHERE google_sub='guest'",
+      )
+    ).rows[0].blocked,
+    true,
+  );
+  assert.equal(
+    (
+      await post("users", {
+        id: "guest",
+        action: "unblock",
+        code: proof.codes[1],
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await post("announcements", {
+        message: "Hi",
+        kind: "Update",
+        starts: new Date().toISOString(),
+        ends: null,
+        dismissible: true,
+        code: proof.codes[2],
+      })
+    ).status,
+    200,
+  );
+
   const settings = "/testadmin123/api/site-state";
+  assert.equal(
+    (await post("users", { id: "abc", action: "block", code: proof.codes[3] }))
+      .status,
+    400,
+  );
+  const job = {
+    id: crypto.randomUUID(),
+    width: 35,
+    height: 45,
+    device: "Desktop",
+    kind: "job",
+    mode: "local",
+    status: "completed",
+    duration: 90,
+    background: "#ffffff",
+    format: "image/jpeg",
+    bytes: 12000,
+  };
+  const report = (data) =>
+    get("/api/activity", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+  assert.equal((await report(job)).status, 200);
+  assert.equal((await report(job)).status, 200);
+  assert.equal(
+    (
+      await report({
+        ...job,
+        id: crypto.randomUUID(),
+        kind: "export",
+        copies: 12,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await report({
+        ...job,
+        id: crypto.randomUUID(),
+        kind: "export",
+        copies: 999,
+      })
+    ).status,
+    400,
+  );
+  const today = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+  const info = await (
+    await get("/testadmin123/api/overview?start=" + today + "&end=" + today, {
+      headers,
+    })
+  ).json();
+  assert.equal(info.daily.at(-1).photos, 1);
+  assert.equal(info.daily.at(-1).copies, 12);
+  assert.equal(info.daily.at(-1).exports, 1);
+  assert.equal(info.total, 2);
+  assert.equal(info.active, 2);
   const saved = await get(settings, {
     method: "POST",
     headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify({ maintenance: false, message: "Test notice" }),
+    body: JSON.stringify({
+      maintenance: false,
+      message: "Test notice",
+      controls: require("./admin/policy").defaults,
+      username: "desk",
+      password,
+      code: proof.codes[0],
+    }),
   });
   assert.equal(saved.status, 200);
   assert.equal(
@@ -194,10 +375,49 @@ test("admin cookies are scoped, CSRF required, logout revokes access", async () 
     "Test notice",
   );
   assert.equal(
-    (await get("/testadmin123/api/logout", { method: "POST", headers })).status,
+    (
+      await get("/testadmin123/api/logout", {
+        method: "POST",
+        headers,
+        body: "{}",
+      })
+    ).status,
     200,
   );
   assert.equal((await get("/testadmin123/api/logs", { headers })).status, 401);
+  const again = await post("login", { code: proof.codes[4] });
+  assert.equal(again.status, 200);
+  headers.cookie = again.headers.get("set-cookie").split(";")[0];
+  headers["X-CSRF-Token"] = (await again.json()).csrfToken;
+  await pool.query(
+    "UPDATE passport_studio.admin_sessions SET last_seen=now()-interval '16 minutes'",
+  );
+  assert.equal(
+    (await get("/testadmin123/api/session", { headers })).status,
+    401,
+  );
+  const second = await post("login", { code: proof.codes[5] });
+  headers.cookie = second.headers.get("set-cookie").split(";")[0];
+  headers["X-CSRF-Token"] = (await second.json()).csrfToken;
+  const next = crypto.randomBytes(18).toString("hex");
+  assert.equal(
+    (
+      await post("security", {
+        action: "password",
+        newPassword: next,
+        code: proof.codes[6],
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await get("/testadmin123/api/session", { headers })).status,
+    401,
+  );
+  assert.equal(
+    (await post("login", { password: next, code: proof.codes[7] })).status,
+    200,
+  );
 });
 test("validates bytes, strips metadata and keeps provider errors private", async (t) => {
   const image = await sharp({
@@ -257,5 +477,96 @@ test("validates bytes, strips metadata and keeps provider errors private", async
   const ok = await send(image);
   assert.equal(ok.status, 200);
   assert.equal(ok.headers.get("content-type"), "image/jpeg");
-  assert.deepEqual(fs.readdirSync(path.join(scratch, "uploads")), []);
+  assert.equal(fs.existsSync(path.join(scratch, "uploads")), false);
+});
+test("maintenance enforces server gates, closes registration and restores on schedule", async (t) => {
+  const ownerCookie = accountCookie;
+  accountCookie = undefined;
+  await loginWithMock(t, "guest", 403);
+  accountCookie = await loginWithMock(t, "regular");
+  const { defaults } = require("./admin/policy");
+  try {
+    const set = (controls) =>
+      store.write({
+        maintenance: true,
+        controls: { ...defaults, registration: false, ...controls },
+        message: "Test",
+      });
+    await set({});
+    assert.equal((await get("/")).status, 503);
+    assert.equal(
+      (
+        await get("/api/activity", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        })
+      ).status,
+      503,
+    );
+    assert.equal(
+      (
+        await get("/api/ai-enhance", {
+          method: "POST",
+          headers: { "X-Studio-Code": code },
+        })
+      ).status,
+      503,
+    );
+    await loginWithMock(t, "new", 403);
+    accountCookie = ownerCookie;
+    assert.equal((await get("/")).status, 200);
+    assert.equal((await get("/testadmin123/")).status, 200);
+    accountCookie = undefined;
+    accountCookie = await loginWithMock(t, "regular");
+    await set({ start: new Date(Date.now() + 60000).toISOString() });
+    assert.equal((await get("/")).status, 200);
+    await set({ end: new Date(Date.now() - 60000).toISOString() });
+    assert.equal((await get("/")).status, 200);
+  } finally {
+    accountCookie = ownerCookie;
+    await store.write({ maintenance: false, controls: defaults });
+  }
+});
+test("existing SQLite metadata import is idempotent and excludes personal files", async () => {
+  const filename = path.join(scratch, "legacy.sqlite");
+  const db = new (require("node:sqlite").DatabaseSync)(filename);
+  db.exec(
+    "CREATE TABLE photo_uploads(id text,original_path text,original_name text,status text,created_at text,original_bytes int,mime_type text);INSERT INTO photo_uploads VALUES('old','private_path','private_name','completed','2025-01-01',12,'image/jpeg')",
+  );
+  db.close();
+  const { importLegacy } = require("./database");
+  assert.equal(await importLegacy(pool, filename), 1);
+  assert.equal(await importLegacy(pool, filename), 0);
+  assert.doesNotMatch(
+    JSON.stringify(
+      (
+        await pool.query(
+          "SELECT * FROM passport_studio.photo_jobs WHERE id='legacy:old'",
+        )
+      ).rows,
+    ),
+    /private_/,
+  );
+});
+test("runtime permissions permit studio reads but deny schema and audit deletion", async () => {
+  await pool.query("CREATE ROLE passport_runtime LOGIN;");
+  await pool.query(
+    fs.readFileSync(path.join(__dirname, "admin/runtime.sql"), "utf8"),
+  );
+  await pool.query("SET ROLE passport_runtime");
+  try {
+    await store.read();
+    assert.equal((await get("/")).status, 200);
+    await assert.rejects(
+      pool.query("DELETE FROM passport_studio.admin_audit WHERE false"),
+      /permission denied/,
+    );
+    await assert.rejects(
+      pool.query("CREATE TABLE passport_studio.unwanted(id int)"),
+      /permission denied/,
+    );
+  } finally {
+    await pool.query("RESET ROLE");
+  }
 });

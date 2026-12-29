@@ -29,13 +29,26 @@ function identityStore(pool) {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
-        await client.query(
+        const check = await client.query(
+          `SELECT (SELECT blocked FROM passport_studio.google_users WHERE google_sub=$1) blocked,controls->>'registration' registration FROM passport_studio.site_settings WHERE singleton`,
+          [p.sub],
+        );
+        const row = check.rows[0];
+        if (
+          !row ||
+          row.blocked ||
+          (row.blocked === null &&
+            row.registration === "false" &&
+            p.sub !== process.env.ADMIN_OWNER_SUB)
+        )
+          throw Object.assign(Error(), { denied: true });
+        const upsert = await client.query(
           `INSERT INTO passport_studio.google_users AS u
  (google_sub,email,email_verified,display_name,given_name,family_name,picture_url,locale,hosted_domain)
  VALUES ($1,$2,true,$3,$4,$5,$6,$7,$8) ON CONFLICT (google_sub) DO UPDATE SET
  email=excluded.email,email_verified=true,display_name=excluded.display_name,
  given_name=excluded.given_name,family_name=excluded.family_name,picture_url=excluded.picture_url,
- locale=excluded.locale,hosted_domain=excluded.hosted_domain,last_login_at=now(),login_count=u.login_count+1`,
+ locale=excluded.locale,hosted_domain=excluded.hosted_domain,last_login_at=now(),login_count=u.login_count+1 WHERE NOT u.blocked RETURNING google_sub`,
           [
             p.sub,
             p.email,
@@ -47,6 +60,7 @@ function identityStore(pool) {
             p.hd,
           ],
         );
+        if (!upsert.rowCount) throw Object.assign(Error(), { denied: true });
         await client.query(
           "INSERT INTO passport_studio.google_logins(google_sub) VALUES ($1)",
           [p.sub],
@@ -69,8 +83,8 @@ function identityStore(pool) {
     },
     async lookup(digest) {
       const result = await pool.query(
-        `SELECT display_name AS name,email FROM passport_studio.google_users
- JOIN passport_studio.google_sessions USING (google_sub) WHERE digest=$1 AND expires_at>now()`,
+        `SELECT display_name AS name,email,google_sub AS sub FROM passport_studio.google_users
+ JOIN passport_studio.google_sessions USING (google_sub) WHERE digest=$1 AND expires_at>now() AND NOT blocked`,
         [digest],
       );
       return result.rows[0];
@@ -82,7 +96,7 @@ function identityStore(pool) {
       ),
   };
 }
-function install(app, store) {
+function install(app, store, withSettings, enabled) {
   const clientId = (process.env.GOOGLE_CLIENT_ID || "").trim();
   const google = new OAuth2Client(clientId);
   const secure =
@@ -104,8 +118,7 @@ function install(app, store) {
   app.get("/api/auth/config", (req, res) => {
     if (!clientId || !store) return unavailable(res);
     const now = Date.now();
-    for (const [key, end] of challenges)
-      if (end <= now) challenges.delete(key);
+    for (const [key, end] of challenges) if (end <= now) challenges.delete(key);
     if (challenges.size >= 5000) return res.sendStatus(429);
     const nonce = random();
     challenges.set(nonce, now + 600000);
@@ -155,7 +168,11 @@ function install(app, store) {
       const token = random();
       try {
         await store.login(p, hash(token), digest(req));
-      } catch {
+      } catch (e) {
+        if (e.denied)
+          return res
+            .status(403)
+            .json({ error: "Access restricted or registration closed." });
         return unavailable(res);
       }
       res.clearCookie(challenge, options);
@@ -187,7 +204,16 @@ function install(app, store) {
   function guard(req, res, next) {
     read(req, res, () => (req.account ? next() : res.sendStatus(401)));
   }
-  app.get("/api/auth/me", guard, (req, res) => res.json(req.account));
+  app.get("/api/auth/me", guard, withSettings, (req, res) =>
+    res.json({
+      name: req.account.name,
+      email: req.account.email,
+      settings: {
+        ...req.siteSettings,
+        gemini: enabled && req.siteSettings.controls.ai,
+      },
+    }),
+  );
   return { guard, read };
 }
 module.exports = { schema, identityStore, install };

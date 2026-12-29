@@ -1,0 +1,22 @@
+# Owner console release
+
+## Before deploying
+
+1. Confirm a restorable Neon branch or backup for the production database and record its identifier. Verify the intended branch and restore access. Check whether the currently running Render instance has historical data in data/passport-photo.sqlite. If it does, preserve a consistent SQLite backup before replacing the instance. This working copy cannot see the live instance's local filesystem.
+2. Keep the direct migration URL outside the runtime service. Set DATABASE_URL_UNPOOLED, STUDIO_BACKUP_ID, STUDIO_OWNER_EMAIL and ADMIN_OWNER_SUB in the private migration environment. The subject must match the verified profile. Create a dedicated unprivileged PostgreSQL LOGIN named passport_runtime with a unique secret, no inherited memberships, and no database or role creation rights. Do not use an account with elevated memberships for runtime.
+3. Run node admin/migrate.js from the release checkout. This validates the owner, applies additive schema changes, imports available local legacy metadata by stable ID and grants scoped access. It requires a recorded backup ID and does not create a backup itself. Inspect the grants and verify the new login can access the studio schema but cannot create tables, modify grants or delete audit records. Avoid taking ownership of a pre-existing unrelated role.
+4. Configure Render with the new pooled runtime DATABASE_URL and STUDIO_RUNTIME_ONLY=true. Preserve GOOGLE_CLIENT_ID, ADMIN_PATH_SECRET, ADMIN_USERNAME and ADMIN_PASSWORD_HASH. Set ADMIN_OWNER_SUB and ADMIN_MFA_KEY privately. Use a dedicated random 32-byte base64 key for this environment. Preserve it in secure backup. Never put the MFA key, credentials, codes or service URLs containing passwords in Git. The unpooled owner URL must not be in Render.
+5. Check the runtime login before switching traffic. Rotate the previously shared database owner password as part of the coordinated cutover. Update local pooled and direct owner URLs and any authorized integrations, check old sessions and verify connections after rotation. Do not place a credential in the command line or logs.
+6. Verify the deployed commit and sign-in, owner and ordinary-account access, settings, job and export counts and labels. New setup requires the owner to scan the in-app QR in their authenticator, enter a fresh code and store the eight one-time recovery codes privately. Never send an OTP or recovery code in chat.
+
+## Operation
+
+Only the configured Google subject sees Admin in the studio. Use the existing admin username and password. First enrollment starts with a blank code. Subsequent logins require a fresh authenticator token or recovery code. Codes cannot be replayed. A password changed in Security supersedes the initial environment hash. Security changes end all admin sessions. Resetting the authenticator invalidates the existing factor and recovery codes, then requires enrollment at the next owner login. Use a recovery code if the authenticator is lost. Password, recovery and enrollment data must never be included in troubleshooting screenshots.
+
+Website schedules use the browser's local time and store absolute instants. Maintenance overrides non-owner studio entry, AI and activity writes. Existing tabs refresh controls every 30 seconds and before processing or exporting. Local editing controls are convenience limits on the official UI. A browser that already has local processing code can still process offline. No client-only statistic proves a physical print. Browser events may be missed if the connection closes. AI limits count server-side requests, including unsuccessful provider calls, on India calendar days.
+
+Dashboard statistics query the source tables on demand. There is no periodic rollup worker. Health checks report database latency, local model presence, recent failed jobs and provider configuration. They do not incur provider charges. Security history records owner actions, not general traffic. Runtime permissions are in admin/runtime.sql. Tests use temporary PostgreSQL and a mock Google provider.
+
+## Recovery
+
+If release verification fails, pause new writes and restore the previous Render revision with compatible credentials. The prior revision needs migration privileges at startup and does not provide owner-only authorization. Disable the old admin route during rollback. Do not remove new tables. If data restoration is needed, verify a copy of the restore point and reconcile newer writes before any production recovery.

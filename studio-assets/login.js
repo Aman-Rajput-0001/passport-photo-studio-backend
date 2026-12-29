@@ -10,6 +10,10 @@ async function login({ credential }) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ credential }),
     });
+    if (r.status === 403)
+      return fail(
+        "Account restricted or registration closed. Contact the studio owner.",
+      );
     if (!r.ok) throw Error();
     location.reload();
   } catch {

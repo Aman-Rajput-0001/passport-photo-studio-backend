@@ -6,8 +6,8 @@ const crypto = require("node:crypto");
 const multer = require("multer");
 const sharp = require("sharp");
 require("dotenv").config({ path: [".env.local", ".env"] });
-const { listUploads } = require("./database");
-const { createAdminRouter } = require("./admin/router");
+const { effective, isOwner } = require("./admin/policy");
+const { createConsole } = require("./admin/router");
 const app = express();
 const adminPath = (process.env.ADMIN_PATH_SECRET || "")
   .trim()
@@ -20,11 +20,11 @@ const enabled =
   !key.startsWith("your_") &&
   access.length >= 16 &&
   /^[a-z0-9.-]{1,100}$/i.test(model);
-const logs = [];
+const adminEnabled = /^[a-z0-9_-]{8,128}$/i.test(adminPath);
 const store = require("./site-store").createStore();
 async function withSettings(req, res, next) {
   try {
-    req.siteSettings = await store.read();
+    req.siteSettings = effective(await store.read(), req.account);
   } catch {
     return res.status(503).json({ error: "Studio settings unavailable." });
   }
@@ -42,7 +42,6 @@ app.use((req, res, next) => {
     "Content-Security-Policy":
       "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   });
-  const start = Date.now();
   if (req.method !== "GET" && req.method !== "HEAD") {
     const source = req.get("origin");
     const secure = process.env.RENDER === "true" || req.secure;
@@ -55,21 +54,15 @@ app.use((req, res, next) => {
   }
   if (req.path.startsWith("/api/") || req.path === "/health") {
     res.set("Cache-Control", "no-store");
-    res.on("finish", () => {
-      logs.push({
-        method: req.method,
-        path: req.route?.path || "/api",
-        status: res.statusCode,
-        time: new Date().toISOString(),
-        durationMs: Date.now() - start,
-        ip: req.ip,
-      });
-      if (logs.length > 500) logs.shift();
-    });
   }
   next();
 });
-const auth = require("./google-login").install(app, store.identity);
+const auth = require("./google-login").install(
+  app,
+  store.identity,
+  withSettings,
+  enabled,
+);
 const signInPage = fs.readFileSync(path.join(__dirname, "login.html"), "utf8");
 function gate(req, res, next) {
   if (req.account) return next();
@@ -88,17 +81,48 @@ app.get(
   ["/", "/index.html", "/passport-photo-word-generator.html"],
   auth.read,
   gate,
+  withSettings,
   (req, res) => {
+    if (req.siteSettings.maintenance)
+      return res
+        .status(503)
+        .type("html")
+        .send(
+          '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Passport Studio</title><link rel="stylesheet" href="/studio-assets/studio.css"><main id="app"></main><script src="/studio-assets/pause.js"></script>',
+        );
     // auth.read already verified the session. Only embed the encoded display name.
     const name = encodeURIComponent(req.account.name);
-    res.set("Cache-Control", "private, no-store").type("html")
-      .send(studio.replace("<body ", '<body data-account="' + name + '" '));
+    const link =
+      adminEnabled && isOwner(req.account)
+        ? ' data-console="/' + adminPath + '/"'
+        : "";
+    const settings = encodeURIComponent(
+      JSON.stringify({
+        ...req.siteSettings,
+        gemini: enabled && req.siteSettings.controls.ai,
+      }),
+    );
+    res
+      .set("Cache-Control", "private, no-store")
+      .type("html")
+      .send(
+        studio.replace(
+          "<body ",
+          '<body data-account="' +
+            name +
+            '" data-settings="' +
+            settings +
+            '"' +
+            link +
+            " ",
+        ),
+      );
   },
 );
 app.use(
   "/studio-assets",
   (req, res, next) =>
-    ["/studio.css", "/login.js"].includes(req.path)
+    ["/studio.css", "/login.js", "/pause.js"].includes(req.path)
       ? next()
       : auth.guard(req, res, next),
   express.static(path.join(__dirname, "studio-assets"), {
@@ -125,11 +149,16 @@ app.get("/vision/notice.txt", (_, res) =>
   res.type("text/plain").sendFile(path.join(vision, "NOTICE")),
 );
 app.get("/vision/tasks.mjs", (_, res) =>
-  res.sendFile(path.join(vision, "vision_bundle.mjs"), { headers: libraryHeaders }),
+  res.sendFile(path.join(vision, "vision_bundle.mjs"), {
+    headers: libraryHeaders,
+  }),
 );
 app.use(
   "/vision/wasm",
-  express.static(path.join(vision, "wasm"), { index: false, setHeaders: cacheLibrary }),
+  express.static(path.join(vision, "wasm"), {
+    index: false,
+    setHeaders: cacheLibrary,
+  }),
 );
 // Only this fixed worker needs OpenCV's dynamic bindings. No fetch or nested workers.
 app.get("/vision/cv-worker.js", (_, res) => {
@@ -147,8 +176,12 @@ app.get("/vision/opencv.js", (_, res) =>
   ),
 );
 app.get("/health", (_, res) => res.json({ ok: true }));
-app.get("/api/status", withSettings, (req, res) =>
-  res.json({ ...req.siteSettings, gemini: enabled }),
+require("./admin/events").track(app, store, auth, withSettings);
+app.get("/api/status", auth.guard, withSettings, (req, res) =>
+  res.json({
+    ...req.siteSettings,
+    gemini: enabled && req.siteSettings.controls.ai,
+  }),
 );
 app.post("/api/remove-bg", (_, res) =>
   res.status(410).json({
@@ -232,12 +265,17 @@ app.post(
   guard,
   withSettings,
   (req, res, next) => {
+    if (!req.siteSettings.controls.ai)
+      return res.status(403).json({ error: "AI editing disabled." });
     if (req.siteSettings.maintenance)
       return res.status(503).json({ error: "Studio is under maintenance." });
     next();
   },
   upload.single("image"),
   async (req, res) => {
+    const limits = req.siteSettings.controls;
+    if (req.file?.size > limits.maxMB * 1024 * 1024)
+      return res.status(413).json({ error: "File too large." });
     let image;
     try {
       image = await clean(req.file.buffer, req.file.mimetype);
@@ -245,6 +283,16 @@ app.post(
       return res.status(400).json({
         error: "Choose a valid single JPEG, PNG or WebP up to 24 megapixels.",
       });
+    }
+    try {
+      const quota = await store.pool.query(
+        "INSERT INTO passport_studio.ai_usage(google_sub,day,requests) VALUES($1,(now() AT TIME ZONE 'Asia/Kolkata')::date,1) ON CONFLICT(google_sub,day) DO UPDATE SET requests=passport_studio.ai_usage.requests+1 WHERE passport_studio.ai_usage.requests<$2 RETURNING requests",
+        [req.account.sub, limits.dailyAI],
+      );
+      if (!quota.rows.length)
+        return res.status(429).json({ error: "Daily AI limit reached." });
+    } catch {
+      return res.status(503).json({ error: "AI quota unavailable." });
     }
     const abort = new AbortController();
     res.on("close", () => abort.abort());
@@ -309,22 +357,14 @@ app.post(
     }
   },
 );
-if (/^[a-z0-9_-]{8,128}$/i.test(adminPath)) {
+if (adminEnabled) {
   app.use(
     "/" + adminPath,
     auth.read,
-    (req, res, next) =>
-      req.path === "/"
-        ? gate(req, res, next)
-        : req.account
-          ? next()
-          : res.sendStatus(401),
-    createAdminRouter({
+    createConsole({
       basePath: "/" + adminPath,
-      listUploads,
-      getLogs: (limit) => logs.slice(-limit).reverse(),
-      getSiteState: store.read,
-      setSiteState: store.write,
+      store,
+      enabled,
       secureCookies:
         process.env.RENDER === "true" ||
         process.env.NODE_ENV === "production" ||

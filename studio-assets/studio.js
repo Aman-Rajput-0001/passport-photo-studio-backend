@@ -8,6 +8,54 @@ let n = 2,
   vals = [0, 0, 0, 16],
   maintenance = false,
   page = 1;
+let settings = JSON.parse(decodeURIComponent(document.body.dataset.settings)),
+  limits = settings.controls;
+const banners = document.createElement("section");
+banners.className = "broadcasts";
+topbar.after(banners);
+function broadcast() {
+  banners.replaceChildren();
+  const items = [...(settings.announcements || [])];
+  if (settings.message && !settings.maintenance)
+    items.unshift({ message: settings.message, kind: "Studio" });
+  for (const item of items) {
+    try {
+      if (item.dismissible && localStorage.getItem("dismiss-" + item.id))
+        continue;
+    } catch {}
+    const line = document.createElement("div");
+    line.className = item.kind === "Warning" ? "warning" : "note";
+    line.textContent = item.kind + " · " + item.message;
+    if (item.dismissible) {
+      const button = document.createElement("button");
+      button.textContent = "Dismiss";
+      button.className = "flat";
+      button.onclick = () => {
+        try {
+          localStorage.setItem("dismiss-" + item.id, "1");
+        } catch {}
+        line.remove();
+      };
+      line.append(button);
+    }
+    banners.append(line);
+  }
+}
+function track(data) {
+  const body = {
+    id: crypto.randomUUID(),
+    width: w,
+    height: h,
+    device: matchMedia("(pointer:coarse)").matches ? "Mobile" : "Desktop",
+    ...data,
+  };
+  api("activity", body).catch((error) => {
+    if (error.status === 401) {
+      resetPhoto();
+      location.reload();
+    }
+  });
+}
 function setup() {
   return (
     '<h2>Photo size</h2><div class="duo">' +
@@ -19,6 +67,7 @@ function setup() {
       [40, 50, "Large ID"],
       [0, 0, "Custom"],
     ]
+      .filter(([x]) => x || limits.custom)
       .map(([x, y, t]) =>
         B(
           '<i style="' +
@@ -51,7 +100,9 @@ function setup() {
           .join("") +
         "</div>"
       : "") +
-    row("<b>Replace background</b>", toggle("removeBg"), "line") +
+    (limits.background
+      ? row("<b>Replace background</b>", toggle("removeBg"), "line")
+      : "") +
     (removeBg
       ? '<div class="swatches">' +
         ["#ffffff", "#a9cdea", "#f3f3f3", "#e8eef5"]
@@ -74,11 +125,13 @@ function setup() {
         hint(bg.toUpperCase()) +
         "</div>"
       : "") +
-    row(
-      "<b>Auto clarity</b>" + hint("Balance light and colour"),
-      toggle("auto"),
-      "line",
-    ) +
+    (limits.clarity
+      ? row(
+          "<b>Auto clarity</b>" + hint("Balance light and colour"),
+          toggle("auto"),
+          "line",
+        )
+      : "") +
     (n == 2
       ? B("↑　Choose photo", "pick", "primary wide")
       : mainBtn("Preview " + q + " copies　→", 6) + go("Edit photo", 5))
@@ -114,13 +167,13 @@ function edit() {
   );
 }
 function quantity(x) {
-  q = Math.max(1, Math.min(80, Math.round(x) || 1));
+  q = Math.max(1, Math.min(limits.maxCopies, Math.round(x) || 1));
   page = 1;
   render();
 }
 function updateCopies(input) {
   app.classList.remove("enter");
-  q = Math.max(1, Math.min(80, Math.round(+input.value) || 1));
+  q = Math.max(1, Math.min(limits.maxCopies, Math.round(+input.value) || 1));
   page = 1;
   const temp = document.createElement("div");
   temp.innerHTML = studio();
@@ -158,7 +211,9 @@ function studio() {
         preview() +
         "</div>";
   let foot = first
-    ? '<div class="centered"><h2>Drop your photo here</h2><p>JPG, PNG or WebP · Up to 15 MB</p></div>'
+    ? '<div class="centered"><h2>Drop your photo here</h2><p>JPG, PNG or WebP · Up to ' +
+      limits.maxMB +
+      " MB</p></div>"
     : sheet
       ? '<div class="center">' +
         (page > 1 ? B("←", "prev") : "") +
@@ -172,12 +227,15 @@ function studio() {
   let side = sheet
     ? '<h2>How many copies?</h2><div class="qty">' +
       [4, 6, 8, 12, 16]
+        .filter((x) => x <= limits.maxCopies)
         .map((x) => B(x, "copies:" + x, q == x ? "selected" : ""))
         .join("") +
       "</div>" +
       row(
         B("−", "minus"),
-        '<input aria-label="Copies" type=number min=1 max=80 style="width:45%;text-align:center" value="' +
+        '<input aria-label="Copies" type=number min=1 max="' +
+          limits.maxCopies +
+          '" style="width:45%;text-align:center" value="' +
           q +
           '" data-copies>' +
           B("+", "plus"),
@@ -186,7 +244,9 @@ function studio() {
       row("A4 sheets", "<b>" + total + "</b>") +
       row("File type", "<b>Word (.docx)</b>") +
       '<div class="note"><b>Print at 100% scale</b><br>Turn off “Fit to page” to keep the exact photo size.</div>' +
-      B("↓　Download Word file", "download", "primary wide")
+      (limits.download
+        ? B("↓　Download Word file", "download", "primary wide")
+        : "Word downloads are paused.")
     : n == 5
       ? edit()
       : setup();
@@ -252,8 +312,8 @@ function printPhoto() {
 }
 function processPhoto(maxSide = Infinity) {
   const scale = Math.min(DPI, (maxSide * 25.4) / Math.max(w, h));
-  const pxW = Math.round(w * scale / 25.4),
-    pxH = Math.round(h * scale / 25.4);
+  const pxW = Math.round((w * scale) / 25.4),
+    pxH = Math.round((h * scale) / 25.4);
   const out = Portrait.draw(subject, pxW, pxH, {
     auto,
     align,
@@ -286,13 +346,18 @@ function manualEdits(ctx, w, h) {
   if (sharpness) {
     // The four diagonal coefficients are zero. Keep alpha and edges intact.
     const src = p.slice();
-    const amount = sharpness / 100, stride = w * 4;
+    const amount = sharpness / 100,
+      stride = w * 4;
     for (let y = 1; y < h - 1; y++) {
       const end = (y + 1) * stride - 4;
       for (let i = y * stride + 4; i < end; i += 4) {
         for (let j = i; j < i + 3; j++) {
-          const sum = 5 * src[j] - src[j - stride] - src[j - 4] -
-            src[j + 4] - src[j + stride];
+          const sum =
+            5 * src[j] -
+            src[j - stride] -
+            src[j - 4] -
+            src[j + 4] -
+            src[j + stride];
           p[j] = src[j] * (1 - amount) + sum * amount;
         }
       }
@@ -510,7 +575,10 @@ async function signOut() {
 }
 async function checkSession() {
   try {
-    user = await api("auth/me");
+    const data = await api("auth/me");
+    user = data;
+    if (data.settings) applyState(data.settings);
+    if (maintenance) return false;
     return true;
   } catch (error) {
     if (error.status === 401) {
@@ -587,13 +655,28 @@ async function prepare(file, ai = false) {
     if (!code) return;
   }
   previous = subject ? (n === 8 ? 4 : n) : 2;
+  const started = performance.now(),
+    input = file;
+  const record = (status) =>
+    track({
+      kind: "job",
+      status,
+      mode: ai ? "Gemini" : "local",
+      bytes: Math.min(input.size, 2147483647),
+      format: ["image/jpeg", "image/png", "image/webp"].includes(input.type)
+        ? input.type
+        : "other",
+      background: removeBg ? bg : "original",
+      duration: Math.round(performance.now() - started),
+    });
   const task = (job = new AbortController());
   busy = ai ? "Requesting Gemini edit…" : "Framing and lighting…";
   show(3);
   try {
     if (!["image/jpeg", "image/png", "image/webp"].includes(file.type))
       throw Error("Choose a JPG, PNG or WebP image.");
-    if (file.size > 15 * 1024 * 1024) throw Error("This file exceeds 15 MB.");
+    if (file.size > limits.maxMB * 1024 * 1024)
+      throw Error("This file exceeds " + limits.maxMB + " MB.");
     if (ai) {
       const form = new FormData();
       form.append("image", file);
@@ -631,9 +714,11 @@ async function prepare(file, ai = false) {
       original = file;
     }
     subject = result;
+    record("completed");
     show(ai ? 5 : 4);
   } catch (error) {
     if (task.signal.aborted) return;
+    record("failed");
     if (ai) {
       show(5);
       notify(error.message || "Gemini unavailable. Your local photo is safe.");
@@ -696,7 +781,10 @@ function adjust() {
 }
 function paintPreview(source = canvas) {
   const sheet = n === 6;
-  const scale = Math.min(1, (sheet ? 180 : 650) / Math.max(source.width, source.height));
+  const scale = Math.min(
+    1,
+    (sheet ? 180 : 650) / Math.max(source.width, source.height),
+  );
   const width = Math.max(1, Math.round(source.width * scale));
   const height = Math.max(1, Math.round(source.height * scale));
   if (sheet && !thumbnail) {
@@ -708,7 +796,9 @@ function paintPreview(source = canvas) {
   for (const target of app.querySelectorAll(".portrait canvas,.sheet canvas")) {
     if (target.width !== width) target.width = width;
     if (target.height !== height) target.height = height;
-    target.getContext("2d").drawImage(sheet ? thumbnail : source, 0, 0, width, height);
+    target
+      .getContext("2d")
+      .drawImage(sheet ? thumbnail : source, 0, 0, width, height);
   }
 }
 function preview(style = "") {
@@ -724,7 +814,7 @@ async function downloadSheet(button) {
   app.inert = true;
   topbar.inert = true;
   try {
-    if (!(await checkSession()) || n !== 6) return;
+    if (!(await checkSession()) || n !== 6 || !limits.download) return;
     const png = await new Promise((resolve) =>
       printPhoto().toBlob(resolve, "image/png"),
     );
@@ -737,6 +827,7 @@ async function downloadSheet(button) {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    track({ kind: "export", copies: q });
     show(7);
   } catch {
     notify("Could not create the Word file. Please try again.");
@@ -772,6 +863,11 @@ function render(entering = false) {
     steps +
     (active
       ? '<div class="center">' +
+        (document.body.dataset.console
+          ? '<a class="console-link" href="' +
+            esc(document.body.dataset.console) +
+            '">Admin</a>'
+          : "") +
         B("Sign out", "signout", "flat") +
         '<span class="avatar" title="' +
         esc(user.name) +
@@ -804,14 +900,17 @@ function render(entering = false) {
       B("Choose another photo", "pick", "primary") +
         go("Back", subject ? 4 : 2),
     );
-  else if (n === 9)
+  else if (n === 9) {
     app.innerHTML = hero(
       "✳",
       "Back soon.",
       statusMessage || "The studio is undergoing maintenance.",
       B("Try again", "reload", "primary"),
     );
-  else {
+    if (limits.end)
+      app.querySelector("p").textContent +=
+        " Scheduled return " + new Date(limits.end).toLocaleString();
+  } else {
     if (subject) {
       warning = [
         ...subject.notes,
@@ -844,10 +943,32 @@ function render(entering = false) {
   }
 }
 async function checkStatus() {
-  const state = await api("status");
-  const changed = gemini !== (state.gemini === true);
-  gemini = state.gemini === true;
-  if (changed && n === 5 && !state.maintenance) render();
+  try {
+    applyState(await api("status"));
+  } catch (error) {
+    if (error.status === 401) {
+      resetPhoto();
+      location.reload();
+    } else throw error;
+  }
+}
+function applyState(state) {
+  const changed =
+    gemini !== state.gemini ||
+    JSON.stringify(limits) !== JSON.stringify(state.controls);
+  limits = state.controls;
+  settings = state;
+  gemini = state.gemini;
+  if (!limits.background) removeBg = false;
+  if (!limits.clarity) auto = false;
+  if (!limits.custom && custom) {
+    custom = false;
+    w = 35;
+    h = 45;
+  }
+  q = Math.min(q, limits.maxCopies);
+  if (changed) page = 1;
+  broadcast();
   statusMessage = state.message;
   if (state.maintenance) {
     maintenance = true;
@@ -856,25 +977,24 @@ async function checkStatus() {
   } else if (maintenance) {
     maintenance = false;
     show(user ? (subject ? 4 : 2) : 0);
-  } else if (statusMessage && notice.textContent !== statusMessage)
-    notify(statusMessage);
+  } else if (changed && app.hasChildNodes() && [2, 4, 5, 6].includes(n))
+    render();
 }
 async function start() {
   const name = document.body.dataset.account;
   if (name) user = { name: decodeURIComponent(name) };
   else if (!(await checkSession())) return;
-  show(2);
-  checkStatus().catch(() => {});
+  applyState(settings);
+  if (!maintenance) show(2);
   setInterval(() => {
     if (!document.hidden) checkStatus().catch(() => {});
-  }, 60000);
+  }, 30000);
   window.addEventListener("pageshow", (e) => {
     if (e.persisted) location.reload();
   });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
       checkSession();
-      checkStatus().catch(() => {});
     }
   });
 }

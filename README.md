@@ -10,11 +10,11 @@ Check the issuing authority's current rules before submission. The framing is a 
 
 ## Privacy and security
 
-- Normal editing does not upload a photo or create an upload record. Existing files and historical SQLite records are untouched. Clear the active portrait with Start another photo or reload the tab.
-- The old remove.bg route is retired. API access is same-origin. Admin access requires ADMIN_PATH_SECRET, ADMIN_USERNAME and ADMIN_PASSWORD_HASH in the server environment. Use the existing scrypt format from admin/generate-password-hash.js. HTTPS cookies are automatic on Render. Use an unguessable secret path. Keep secrets out of Git.
+- Standard edits keep images on the device. Browser-reported jobs and export metadata exclude photo bytes, filenames and paths. Successful exports count generated documents, not physical prints. Clear the active portrait with Start another photo or reload the tab.
+- The old remove.bg route is retired. API access is same-origin. Admin access requires ADMIN_OWNER_SUB, ADMIN_MFA_KEY, ADMIN_PATH_SECRET, ADMIN_USERNAME and ADMIN_PASSWORD_HASH in the server environment. Use the existing scrypt format from admin/generate-password-hash.js. HTTPS cookies are automatic on Render. Use an unguessable secret path. Keep secrets out of Git.
 - Optional Gemini editing is for non-official portraits. Set GEMINI_API_KEY, GEMINI_MODEL and a separate random STUDIO_AI_ACCESS_CODE (at least 16 characters) only on the server. Leave them unset to disable. A user must confirm transmission and supply the studio code. A re-encoded, metadata-stripped image goes to Google. Review the result or restore the local photo. Provider availability and billing depend on the Google account. No remote enhancement is applied automatically.
 - Model files are served locally. The main page blocks inline JavaScript and remote connections. OpenCV's dynamic bindings run in a separate short-lived worker with a restricted policy. Library notices are available at /vision/notice.txt.
-- Runtime files in data/ are local to the instance. Admin sessions, throttles and request logs are in memory. Earlier proxy documentation in docs/ describes the previous workflow.
+- Runtime files in data/ are local to the instance. Admin session digests, MFA state and security history are in PostgreSQL. API request logging has been removed. Earlier proxy documentation in docs/ describes the previous workflow.
 
 ## Model sources
 
@@ -27,7 +27,7 @@ The two model files are in studio-assets/models. Keep npm runtime versions pinne
 
 The Node server reads DATABASE_URL from the environment, then .env.local and .env in that order. Never commit credentials. Set the pooled DATABASE_URL as a private Render environment variable for the deployed service. The local Neon CLI link and credentials stay on this machine.
 
-At startup the app creates passport_studio.site_settings if needed. The first initialization seeds maintenance mode and the visitor message from the existing local settings if present. It never replaces an existing database row on restart. Without DATABASE_URL the previous file storage remains available. A configured database failure does not silently switch writes to disk. Historical SQLite upload records remain local. No photo data, OAuth users or login records are added to Neon.
+At startup the app creates passport_studio.site_settings if needed. The first initialization seeds maintenance mode and the visitor message from the existing local settings if present. It never replaces an existing database row on restart. Without DATABASE_URL the previous file storage remains available. A configured database failure does not silently switch writes to disk. The migration imports available historical metadata from local SQLite without copying the photographs. Google profiles, sessions and statistics use Neon. See [owner release notes](docs/OWNER.md) before production deployment.
 
 Run npm run db:check to initialize the settings table and verify a write inside a rolled-back transaction. npm test uses isolated local settings. If a local resolver cannot find the Neon host, NEON_DNS_FALLBACK=true enables a Google DNS-over-HTTPS lookup for the Neon hostname after a local DNS failure. TLS hostname verification remains enabled.
 
