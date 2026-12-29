@@ -1,3 +1,30 @@
+function authView() {
+  return (
+    '<div class="layout auth"><div class="stage"><span class="micro">Passport Studio　/　Admin</span><div class="art"><div class="frame">' +
+    photo() +
+    '<span class="pill tag">A4 ✦</span></div></div><h2>One portrait. A full sheet.</h2></div>' +
+    '<form id="login" class="panel stack"><h1>Admin sign in</h1>' +
+    '<label>Username<input name="username" required autocomplete="username"></label>' +
+    '<label>Password<input type="password" name="password" required autocomplete="current-password"></label>' +
+    '<button class="primary">Sign in　→</button></form></div>'
+  );
+}
+function bindLogin(handler) {
+  const form = document.getElementById("login");
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const button = event.submitter || form.querySelector(".primary");
+    button.disabled = true;
+    try {
+      await handler(Object.fromEntries(new FormData(form)));
+    } catch (e) {
+      notify(e.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
 let n = 10,
   token = nodeService ? null : sessionStorage.getItem("studio_admin"),
   uploads = [],
@@ -99,7 +126,7 @@ async function save(button) {
 function render() {
   topbar.innerHTML = logo + (n === 10 ? "" : B("Sign out", "logout", "flat"));
   if (n === 10) {
-    app.innerHTML = authView(10);
+    app.innerHTML = authView();
     bindLogin(login);
     return;
   }

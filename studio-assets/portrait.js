@@ -34,17 +34,28 @@ const Portrait = (() => {
     return { detector, segmenter };
   }
 
+  // Reuse the compiled OpenCV worker for consecutive photos, then free its heap.
+  let idleWorker, idleTimer;
+  function release() {
+    clearTimeout(idleTimer);
+    idleWorker?.terminate();
+    idleWorker = null;
+  }
   function denoise(source, signal) {
     return new Promise((resolve, reject) => {
-      const worker = new Worker("/vision/cv-worker.js");
+      signal.throwIfAborted();
+      const worker = idleWorker || new Worker("/vision/cv-worker.js");
+      idleWorker = null;
+      clearTimeout(idleTimer);
       const timer = setTimeout(fail, 60000);
       function dispose() {
-        worker.terminate();
+        worker.onerror = worker.onmessage = null;
         clearTimeout(timer);
         signal.removeEventListener("abort", fail);
       }
       function fail() {
         dispose();
+        worker.terminate();
         reject(Error("Filter unavailable"));
       }
       signal.addEventListener("abort", fail, { once: true });
@@ -52,6 +63,9 @@ const Portrait = (() => {
       worker.onmessage = ({ data }) => {
         if (!data) return fail();
         dispose();
+        release();
+        idleWorker = worker;
+        idleTimer = setTimeout(release, 30000);
         const output = surface(data.width, data.height);
         output.getContext("2d").putImageData(data, 0, 0);
         resolve(output);
@@ -101,23 +115,20 @@ const Portrait = (() => {
   function meter(source, face) {
     const ctx = source.getContext("2d", { willReadFrequently: true });
     const { width: W, height: H } = source;
-    const pixels = ctx.getImageData(0, 0, W, H).data;
     const x = face?.x ?? W * 0.5,
       y = face?.y ?? H * 0.4,
       d = face?.distance ?? W * 0.18;
     const sides = [[], []];
-    for (
-      let j = Math.max(0, Math.round(y + 0.17 * d));
-      j < Math.min(H, y + 0.63 * d);
-      j += 2
-    ) {
-      for (
-        let i = Math.max(0, Math.round(x - 0.88 * d));
-        i < Math.min(W, x + 0.88 * d);
-        i += 2
-      ) {
+    const x0 = Math.max(0, Math.round(x - 0.88 * d));
+    const y0 = Math.max(0, Math.round(y + 0.17 * d));
+    const x1 = Math.min(W, Math.ceil(x + 0.88 * d));
+    const y1 = Math.min(H, Math.ceil(y + 0.63 * d));
+    if (x1 <= x0 || y1 <= y0) return [142, 142];
+    const pixels = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+    for (let j = y0; j < y1; j += 2) {
+      for (let i = x0; i < x1; i += 2) {
         if (Math.abs(i - x) < 0.3 * d) continue;
-        const k = (j * W + i) * 4;
+        const k = ((j - y0) * (x1 - x0) + i - x0) * 4;
         sides[Number(i > x)].push(
           0.299 * pixels[k] + 0.587 * pixels[k + 1] + 0.114 * pixels[k + 2],
         );
@@ -222,5 +233,5 @@ const Portrait = (() => {
     }
     return output;
   }
-  return { analyze, draw };
+  return { analyze, draw, release };
 })();

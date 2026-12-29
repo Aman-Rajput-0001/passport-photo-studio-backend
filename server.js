@@ -88,8 +88,12 @@ app.get(
   ["/", "/index.html", "/passport-photo-word-generator.html"],
   auth.read,
   gate,
-  (_, res) =>
-    res.set("Cache-Control", "private, no-store").type("html").send(studio),
+  (req, res) => {
+    // auth.read already verified the session. Only embed the encoded display name.
+    const name = encodeURIComponent(req.account.name);
+    res.set("Cache-Control", "private, no-store").type("html")
+      .send(studio.replace("<body ", '<body data-account="' + name + '" '));
+  },
 );
 app.use(
   "/studio-assets",
@@ -97,8 +101,19 @@ app.use(
     ["/studio.css", "/login.js"].includes(req.path)
       ? next()
       : auth.guard(req, res, next),
-  express.static(path.join(__dirname, "studio-assets"), { index: false }),
+  express.static(path.join(__dirname, "studio-assets"), {
+    index: false,
+    setHeaders(res, file) {
+      if (file.endsWith(".tflite") || file.endsWith("jszip.min.js"))
+        cacheLibrary(res);
+    },
+  }),
 );
+// Only cache generic library/model bytes. Session and account responses stay no-store.
+const libraryHeaders = { "Cache-Control": "private, max-age=86400" };
+function cacheLibrary(res) {
+  res.set(libraryHeaders);
+}
 app.use("/vision", auth.guard);
 const vision = path.join(
   __dirname,
@@ -110,11 +125,11 @@ app.get("/vision/notice.txt", (_, res) =>
   res.type("text/plain").sendFile(path.join(vision, "NOTICE")),
 );
 app.get("/vision/tasks.mjs", (_, res) =>
-  res.sendFile(path.join(vision, "vision_bundle.mjs")),
+  res.sendFile(path.join(vision, "vision_bundle.mjs"), { headers: libraryHeaders }),
 );
 app.use(
   "/vision/wasm",
-  express.static(path.join(vision, "wasm"), { index: false, maxAge: "1d" }),
+  express.static(path.join(vision, "wasm"), { index: false, setHeaders: cacheLibrary }),
 );
 // Only this fixed worker needs OpenCV's dynamic bindings. No fetch or nested workers.
 app.get("/vision/cv-worker.js", (_, res) => {
@@ -128,7 +143,7 @@ app.get("/favicon.ico", (_, res) => res.status(204).end());
 app.get("/vision/opencv.js", (_, res) =>
   res.sendFile(
     path.join(__dirname, "node_modules/@techstark/opencv-js/dist/opencv.js"),
-    { maxAge: "1d" },
+    { headers: libraryHeaders },
   ),
 );
 app.get("/health", (_, res) => res.json({ ok: true }));

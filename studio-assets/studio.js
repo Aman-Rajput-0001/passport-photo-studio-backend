@@ -139,7 +139,7 @@ function studio() {
     first = n == 2;
   let visual = first
     ? '<div class="frame">' +
-      photo("", true) +
+      photo() +
       '<span class="pill tag">300 DPI</span></div>'
     : sheet
       ? '<div class="paper"><div class="sheet">' +
@@ -237,9 +237,22 @@ let frame = [100, 0, 0, 0],
   align = true,
   gemini = false,
   localCopy = null;
-function processPhoto() {
-  const pxW = Math.round((w * DPI) / 25.4),
-    pxH = Math.round((h * DPI) / 25.4);
+// Reuse the print raster across navigation and copy-count changes.
+let rasterKey, rasterSubject, thumbnail, previewFrame, settleTimer;
+function printPhoto() {
+  const key = [w, h, auto, align, removeBg, bg, ...frame, ...vals].join(",");
+  if (!canvas || rasterSubject !== subject || key !== rasterKey) {
+    canvas = processPhoto();
+    rasterSubject = subject;
+    rasterKey = key;
+    thumbnail = null;
+  }
+  return canvas;
+}
+function processPhoto(maxSide = Infinity) {
+  const scale = Math.min(DPI, (maxSide * 25.4) / Math.max(w, h));
+  const pxW = Math.round(w * scale / 25.4),
+    pxH = Math.round(h * scale / 25.4);
   const out = Portrait.draw(subject, pxW, pxH, {
     auto,
     align,
@@ -253,73 +266,40 @@ function processPhoto() {
   ctx.fillRect(0, 0, pxW, pxH);
   return out;
 }
-function clamp255(v) {
-  return Math.max(0, Math.min(255, v));
-}
 function manualEdits(ctx, w, h) {
-  const manualBrightness = vals[0];
-  const manualContrast = vals[1];
-  const manualSaturation = vals[2];
-  const manualData = ctx.getImageData(0, 0, w, h);
-  for (let i = 0; i < manualData.data.length; i += 4) {
-    const p = manualData.data;
-    const lum = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
-    const factor = 1 + manualContrast / 100;
-    p[i] = clamp255(
-      (p[i] - lum) * (1 + manualSaturation / 100) +
-        (lum - 128) * factor +
-        128 +
-        manualBrightness,
-    );
-    p[i + 1] = clamp255(
-      (p[i + 1] - lum) * (1 + manualSaturation / 100) +
-        (lum - 128) * factor +
-        128 +
-        manualBrightness,
-    );
-    p[i + 2] = clamp255(
-      (p[i + 2] - lum) * (1 + manualSaturation / 100) +
-        (lum - 128) * factor +
-        128 +
-        manualBrightness,
-    );
-  }
-  ctx.putImageData(manualData, 0, 0);
-  sharpenCanvas(ctx, w, h, vals[3] / 100);
-}
-
-function sharpenCanvas(ctx, w, h, amount) {
-  if (amount <= 0) return;
-  const src = ctx.getImageData(0, 0, w, h);
-  const dst = ctx.createImageData(w, h);
-  const sd = src.data,
-    dd = dst.data;
-  const k = [0, -1, 0, -1, 5, -1, 0, -1, 0];
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const idx = (y * w + x) * 4;
-      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) {
-        dd[idx] = sd[idx];
-        dd[idx + 1] = sd[idx + 1];
-        dd[idx + 2] = sd[idx + 2];
-        dd[idx + 3] = sd[idx + 3];
-        continue;
-      }
-      for (let c = 0; c < 3; c++) {
-        let sum = 0,
-          ki = 0;
-        for (let ky = -1; ky <= 1; ky++) {
-          for (let kx = -1; kx <= 1; kx++) {
-            sum += sd[((y + ky) * w + (x + kx)) * 4 + c] * k[ki++];
-          }
-        }
-        dd[idx + c] = clamp255(sd[idx + c] * (1 - amount) + sum * amount);
-      }
-      dd[idx + 3] = sd[idx + 3];
+  const [brightness, contrast, saturation, sharpness] = vals;
+  const adjustColor = brightness || contrast || saturation;
+  if (!adjustColor && !sharpness) return;
+  const image = ctx.getImageData(0, 0, w, h);
+  const p = image.data;
+  if (adjustColor) {
+    const factor = 1 + contrast / 100;
+    const color = 1 + saturation / 100;
+    for (let i = 0; i < p.length; i += 4) {
+      const lum = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
+      const delta = (lum - 128) * factor;
+      for (let j = i; j < i + 3; j++)
+        p[j] = (p[j] - lum) * color + delta + 128 + brightness;
     }
   }
-  ctx.putImageData(dst, 0, 0);
+  if (sharpness) {
+    // The four diagonal coefficients are zero. Keep alpha and edges intact.
+    const src = p.slice();
+    const amount = sharpness / 100, stride = w * 4;
+    for (let y = 1; y < h - 1; y++) {
+      const end = (y + 1) * stride - 4;
+      for (let i = y * stride + 4; i < end; i += 4) {
+        for (let j = i; j < i + 3; j++) {
+          const sum = 5 * src[j] - src[j - stride] - src[j - 4] -
+            src[j + 4] - src[j + stride];
+          p[j] = src[j] * (1 - amount) + sum * amount;
+        }
+      }
+    }
+  }
+  ctx.putImageData(image, 0, 0);
 }
+
 function mmEmu(mm) {
   return Math.round(mm * MM_TO_EMU);
 }
@@ -443,6 +423,15 @@ ${drawingsXml}
 <Pages>${totalPages}</Pages>
 </Properties>`;
 
+  if (!window.JSZip) {
+    await new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "/studio-assets/jszip.min.js";
+      script.onload = resolve;
+      script.onerror = reject;
+      document.head.append(script);
+    });
+  }
   const zip = new JSZip();
   zip.file("[Content_Types].xml", contentTypesXml);
   zip.folder("_rels").file(".rels", rootRelsXml);
@@ -496,6 +485,8 @@ function show(i) {
 }
 function resetPhoto() {
   picker.value = "";
+  stopPreview();
+  rasterSubject = thumbnail = null;
   original = subject = localCopy = canvas = null;
   frame = [100, 0, 0, 0];
   align = true;
@@ -505,6 +496,7 @@ function resetPhoto() {
 }
 async function signOut() {
   job?.abort();
+  Portrait.release();
   resetPhoto();
   try {
     await api("auth/logout", {});
@@ -680,27 +672,41 @@ function framing() {
     "</details>"
   );
 }
-function adjust() {
-  if (!subject) return;
-  canvas = processPhoto();
-
-  paintPreview();
+function stopPreview() {
+  cancelAnimationFrame(previewFrame);
+  clearTimeout(settleTimer);
+  previewFrame = null;
 }
-function paintPreview() {
-  document
-    .querySelectorAll(".portrait canvas,.sheet canvas")
-    .forEach((target) => {
-      const scale = Math.min(
-        1,
-        (target.closest(".sheet") ? 180 : 650) /
-          Math.max(canvas.width, canvas.height),
-      );
-      target.width = Math.max(1, Math.round(canvas.width * scale));
-      target.height = Math.max(1, Math.round(canvas.height * scale));
-      target
-        .getContext("2d")
-        .drawImage(canvas, 0, 0, target.width, target.height);
+function adjust() {
+  if (!subject || n !== 5) return;
+  if (!previewFrame) {
+    previewFrame = requestAnimationFrame(() => {
+      previewFrame = null;
+      paintPreview(processPhoto(320));
     });
+  }
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => {
+    stopPreview();
+    paintPreview(printPhoto());
+  }, 140);
+}
+function paintPreview(source = canvas) {
+  const sheet = n === 6;
+  const scale = Math.min(1, (sheet ? 180 : 650) / Math.max(source.width, source.height));
+  const width = Math.max(1, Math.round(source.width * scale));
+  const height = Math.max(1, Math.round(source.height * scale));
+  if (sheet && !thumbnail) {
+    thumbnail = document.createElement("canvas");
+    thumbnail.width = width;
+    thumbnail.height = height;
+    thumbnail.getContext("2d").drawImage(source, 0, 0, width, height);
+  }
+  for (const target of app.querySelectorAll(".portrait canvas,.sheet canvas")) {
+    if (target.width !== width) target.width = width;
+    if (target.height !== height) target.height = height;
+    target.getContext("2d").drawImage(sheet ? thumbnail : source, 0, 0, width, height);
+  }
 }
 function preview(style = "") {
   return (
@@ -710,14 +716,14 @@ function preview(style = "") {
   );
 }
 async function downloadSheet(button) {
-  if (!(await checkSession())) return;
   button.disabled = true;
   button.textContent = "Preparing Word file…";
   app.inert = true;
   topbar.inert = true;
   try {
+    if (!(await checkSession()) || n !== 6) return;
     const png = await new Promise((resolve) =>
-      canvas.toBlob(resolve, "image/png"),
+      printPhoto().toBlob(resolve, "image/png"),
     );
     const { blob } = await buildDocx(await png.arrayBuffer(), q, w, h);
     if (n !== 6 || !user) return;
@@ -739,6 +745,7 @@ async function downloadSheet(button) {
   }
 }
 function render() {
+  stopPreview();
   const active = !!user;
   const steps = [2, 4, 5, 6].includes(n)
     ? '<div class="steps">' +
@@ -810,7 +817,7 @@ function render() {
       ]
         .filter(Boolean)
         .join(" ");
-      canvas = processPhoto();
+      printPhoto();
     }
     app.innerHTML =
       studio() + footer + '<small id="usage" class="centered"></small>';
@@ -846,15 +853,22 @@ async function checkStatus() {
     notify(statusMessage);
 }
 async function start() {
-  if (!(await checkSession())) return;
+  const name = document.body.dataset.account;
+  if (name) user = { name: decodeURIComponent(name) };
+  else if (!(await checkSession())) return;
   show(2);
   checkStatus().catch(() => {});
-  setInterval(() => checkStatus().catch(() => {}), 60000);
+  setInterval(() => {
+    if (!document.hidden) checkStatus().catch(() => {});
+  }, 60000);
   window.addEventListener("pageshow", (e) => {
     if (e.persisted) location.reload();
   });
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) checkSession();
+    if (!document.hidden) {
+      checkSession();
+      checkStatus().catch(() => {});
+    }
   });
 }
 const actions = {
@@ -863,6 +877,7 @@ const actions = {
   signout: signOut,
   restore: restoreLocal,
   restart: () => {
+    Portrait.release();
     resetPhoto();
     show(2);
   },

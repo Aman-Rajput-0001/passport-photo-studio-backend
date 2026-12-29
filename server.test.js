@@ -126,7 +126,18 @@ test("mandatory Google session, verification and revocation", async (t) => {
   );
   accountCookie = await loginWithMock(t);
   assert.equal((await get("/api/auth/me")).status, 200);
+  const home = await get("/");
+  assert.match(home.headers.get("cache-control"), /no-store/);
+  const markup = await home.text();
+  assert.match(markup, /data-account="Demo"/);
+  assert.doesNotMatch(markup, /jszip\.min\.js|user@example\.org/);
+  for (const asset of ["/vision/tasks.mjs", "/studio-assets/models/face.tflite", "/vision/opencv.js"]) {
+    const response = await get(asset, { method: "HEAD" });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("cache-control"), /private, max-age=86400/);
+  }
   assert.equal((await get("/api/auth/logout", { method: "POST" })).status, 200);
+  assert.equal((await get("/vision/opencv.js", { method: "HEAD" })).status, 401);
   assert.equal((await get("/api/auth/me")).status, 401);
   accountCookie = await loginWithMock(t);
 });
