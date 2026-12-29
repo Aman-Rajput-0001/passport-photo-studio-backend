@@ -30,3 +30,9 @@ The Node server reads DATABASE_URL from the environment, then .env.local and .en
 At startup the app creates passport_studio.site_settings if needed. The first initialization seeds maintenance mode and the visitor message from the existing local settings if present. It never replaces an existing database row on restart. Without DATABASE_URL the previous file storage remains available. A configured database failure does not silently switch writes to disk. Historical SQLite upload records remain local. No photo data, OAuth users or login records are added to Neon.
 
 Run npm run db:check to initialize the settings table and verify a write inside a rolled-back transaction. npm test uses isolated local settings. If a local resolver cannot find the Neon host, NEON_DNS_FALLBACK=true enables a Google DNS-over-HTTPS lookup for the Neon hostname after a local DNS failure. TLS hostname verification remains enabled.
+
+## Mandatory Google Sign-In
+
+Set GOOGLE_CLIENT_ID to a Google OAuth Web application client ID. Register https://passport-photo-studio-backend.onrender.com and http://localhost:8787 as authorized JavaScript origins. A client secret is not needed. Configure DATABASE_URL before starting the service. Without the database or client ID the studio stays locked.
+
+Google supplies verified email and profile fields. Neon stores them under passport_studio.google_users, keyed by Google subject. Successful logins append to google_logins. Session cookies expire after seven days. Only session hashes are stored in google_sessions. Sign out on shared computers. Admin pages require a Google session and separate admin credentials. In-memory sign-in challenges assume a single instance.

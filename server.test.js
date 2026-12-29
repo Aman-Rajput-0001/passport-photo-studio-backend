@@ -29,7 +29,21 @@ Object.assign(process.env, {
   GEMINI_MODEL: "test-model",
   STUDIO_TEST_DIR: scratch,
 });
+process.env.GOOGLE_CLIENT_ID = "test.apps.googleusercontent.com";
+const sessions = new Map();
+const storeModule = require("./site-store");
+const createStore = storeModule.createStore;
+storeModule.createStore = () => ({
+  ...createStore(),
+  identity: {
+    login: async (p, id) => sessions.set(id, { name: p.name, email: p.email }),
+    lookup: async (id) => sessions.get(id),
+    logout: async (id) => sessions.delete(id),
+  },
+});
 const app = require("./server");
+let accountCookie;
+
 let server, url;
 before(async () => {
   server = app.listen(0, "127.0.0.1");
@@ -39,7 +53,84 @@ before(async () => {
 after(() => {
   server.close();
 });
-const get = (route, opts = {}) => fetch(url + route, opts);
+const get = (route, opts = {}) =>
+  fetch(url + route, {
+    ...opts,
+    headers: {
+      ...opts.headers,
+      cookie: [accountCookie, opts.headers?.cookie].filter(Boolean).join("; "),
+    },
+  });
+async function loginWithMock(t) {
+  const config = await get("/api/auth/config");
+  const { clientId, nonce } = await config.json();
+  const cookie = config.headers.get("set-cookie").split(";")[0];
+  const verify = t.mock.method(
+    require("google-auth-library").OAuth2Client.prototype,
+    "verifyIdToken",
+    async ({ audience }) => {
+      assert.equal(audience, clientId);
+      return {
+        getPayload: () => ({
+          sub: "abc",
+          email: "user@example.org",
+          email_verified: true,
+          iss: "https://accounts.google.com",
+          nonce,
+          aud: clientId,
+          name: "Demo",
+        }),
+      };
+    },
+  );
+  const result = await get("/api/auth/google", {
+    method: "POST",
+    headers: { cookie, "Content-Type": "application/json" },
+    body: JSON.stringify({ credential: "mock" }),
+  });
+  verify.mock.restore();
+  assert.equal(result.status, 200);
+  return result.headers
+    .getSetCookie()
+    .find((s) => s.startsWith("studio_session="))
+    .split(";")[0];
+}
+test("mandatory Google session, verification and revocation", async (t) => {
+  for (const path of [
+    "/",
+    "/index.html",
+    "/passport-photo-word-generator.html",
+    "/testadmin123",
+  ]) {
+    const html = await (await get(path)).text();
+    assert.match(html, /login.js/);
+    assert.doesNotMatch(html, /studio.js/);
+  }
+  for (const path of [
+    "/api/auth/me",
+    "/studio-assets/studio.js",
+    "/vision/tasks.mjs",
+    "/testadmin123/api/logs",
+  ])
+    assert.equal((await get(path)).status, 401);
+  assert.equal((await get("/api/ai-enhance", { method: "POST" })).status, 401);
+  assert.equal(
+    (
+      await get("/api/auth/google", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: '{"email":"user@example.org"}',
+      })
+    ).status,
+    400,
+  );
+  accountCookie = await loginWithMock(t);
+  assert.equal((await get("/api/auth/me")).status, 200);
+  assert.equal((await get("/api/auth/logout", { method: "POST" })).status, 200);
+  assert.equal((await get("/api/auth/me")).status, 401);
+  accountCookie = await loginWithMock(t);
+});
+
 test("normal processing needs no remote upload", async () => {
   const response = await get("/");
   assert.equal(response.status, 200);

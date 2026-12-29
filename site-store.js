@@ -13,9 +13,10 @@ function connect(url) {
   const pool = new Pool({
     connectionString: address.href,
     enableChannelBinding: true,
-    stream: process.env.NEON_DNS_FALLBACK === "true"
-      ? () => new (require("./neon-socket"))()
-      : undefined,
+    stream:
+      process.env.NEON_DNS_FALLBACK === "true"
+        ? () => new (require("./neon-socket"))()
+        : undefined,
     max: 4,
     idleTimeoutMillis: 15000,
     connectionTimeoutMillis: 10000,
@@ -53,6 +54,7 @@ async function migrate(pool, seed) {
        VALUES ($1,$2) ON CONFLICT (singleton) DO NOTHING`,
       [seed.maintenance, seed.message],
     );
+    await client.query(require("./google-login").schema);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
@@ -99,6 +101,7 @@ function createStore(env = process.env) {
     return value;
   }
   return {
+    identity: pool ? require("./google-login").identityStore(pool) : null,
     read,
     write,
     async initialize() {

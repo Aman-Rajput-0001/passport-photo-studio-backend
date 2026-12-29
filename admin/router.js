@@ -86,10 +86,10 @@ function createAdminRouter({ basePath, listUploads, getLogs, getSiteState, setSi
     return `Path=${basePath}; HttpOnly; SameSite=Strict${secureCookies ? '; Secure' : ''}`;
   }
 
-  function issueSession(res) {
+  function issueSession(res, sessionDigest) {
     const id = crypto.randomBytes(32).toString('base64url');
     sessions.set(id, {
-      username: adminUsername,
+      username: adminUsername, sessionDigest,
       csrfToken: crypto.randomBytes(32).toString('base64url'),
       createdAt: Date.now(),
       lastSeen: Date.now(),
@@ -101,7 +101,7 @@ function createAdminRouter({ basePath, listUploads, getLogs, getSiteState, setSi
   function getSession(req) {
     const id = parseCookies(req.headers.cookie)[COOKIE_NAME];
     const session = id && sessions.get(id);
-    if (!session) return null;
+    if (!session || session.sessionDigest !== req.sessionDigest) return null;
     if (Date.now() - session.lastSeen > SESSION_TTL_MS || Date.now() - session.createdAt > SESSION_TTL_MS) {
       sessions.delete(id);
       return null;
@@ -173,7 +173,7 @@ function createAdminRouter({ basePath, listUploads, getLogs, getSiteState, setSi
     }
 
     loginAttempts.delete(key);
-    const session = issueSession(res);
+    const session = issueSession(res, req.sessionDigest);
     res.json({ ok: true, csrfToken: session.csrfToken, username: session.username });
   });
 

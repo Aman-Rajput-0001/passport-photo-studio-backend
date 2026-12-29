@@ -468,20 +468,14 @@ ${drawingsXml}
   };
 }
 
-let token = localStorage.getItem("passport_auth_token"),
-  user,
-  original,
-  subject,
-  canvas,
-  job,
-  googleId;
+let user, original, subject, canvas, job;
 let warning = "",
   failure = "",
   busy = "",
   statusMessage = "",
   previous = 2;
 const picker = document.getElementById("picker");
-const bearer = () => (token ? { Authorization: "Bearer " + token } : {});
+
 function switchValue(k) {
   return k === "auto" ? auto : k === "align" ? align : removeBg;
 }
@@ -509,52 +503,27 @@ function resetPhoto() {
   warning = "";
   vals = [0, 0, 0, 16];
 }
-function signOut() {
+async function signOut() {
   job?.abort();
-  job = null;
   resetPhoto();
-  token = user = null;
-  localStorage.removeItem("passport_auth_token");
-  localStorage.removeItem("passport_user_data");
-  window.google?.accounts.id.disableAutoSelect();
-  show(0);
-}
-async function login(data) {
-  const mode = n;
-  const result = await api(
-    "auth/" + (data.credential ? "google" : mode === 1 ? "signup" : "login"),
-    data,
-  );
-  if (n !== mode) return;
-  user = result.user;
-  token = result.access_token;
-  localStorage.setItem("passport_auth_token", token);
-  localStorage.setItem("passport_user_data", JSON.stringify(user));
-  show(2);
-}
-function googleButton() {
-  const target = document.getElementById("google");
-  if (!googleId || !target || !window.google?.accounts) return;
-  google.accounts.id.initialize({
-    client_id: googleId,
-    callback: (r) =>
-      login({ credential: r.credential }).catch((e) => notify(e.message)),
-  });
-  google.accounts.id.renderButton(target, {
-    theme: "outline",
-    size: "large",
-    width: Math.min(340, target.offsetWidth),
-  });
-}
-async function googleConfig() {
   try {
-    googleId = (await api("auth/config")).google_client_id;
-    if (!googleId) return;
-    const script = document.createElement("script");
-    script.onload = googleButton;
-    script.src = "https://accounts.google.com/gsi/client";
-    document.head.append(script);
-  } catch {}
+    await api("auth/logout", {});
+    location.replace("/");
+  } catch {
+    notify("Could not sign out. Retry before leaving this device.");
+  }
+}
+async function checkSession() {
+  try {
+    user = await api("auth/me");
+    return true;
+  } catch (error) {
+    if (error.status === 401) {
+      resetPhoto();
+      location.reload();
+    } else notify("Could not verify your session. Retry.");
+    return false;
+  }
 }
 function pick() {
   picker.value = "";
@@ -608,6 +577,7 @@ function restoreLocal() {
   show(5);
 }
 async function prepare(file, ai = false) {
+  if (!(await checkSession())) return;
   if (job || maintenance) return;
   let code;
   if (ai) {
@@ -740,6 +710,7 @@ function preview(style = "") {
   );
 }
 async function downloadSheet(button) {
+  if (!(await checkSession())) return;
   button.disabled = true;
   button.textContent = "Preparing Word file…";
   app.inert = true;
@@ -768,7 +739,7 @@ async function downloadSheet(button) {
   }
 }
 function render() {
-  const active = !nodeService && user && n !== 9;
+  const active = !!user;
   const steps = [2, 4, 5, 6].includes(n)
     ? '<div class="steps">' +
       ["Photo", "Edit", "Print sheet"]
@@ -787,19 +758,13 @@ function render() {
     steps +
     (active
       ? '<div class="center">' +
-        B("Sign out", "signout", "flat hide") +
+        B("Sign out", "signout", "flat") +
         '<span class="avatar" title="' +
         esc(user.name) +
         '">' +
         esc(user.name.slice(0, 2).toUpperCase()) +
         "</span></div>"
       : "");
-  if (n < 2) {
-    app.innerHTML = authView(n) + footer;
-    bindLogin(login);
-    googleButton();
-    return;
-  }
   if (n === 3)
     app.innerHTML = hero(
       "✳",
@@ -881,24 +846,16 @@ async function checkStatus() {
     notify(statusMessage);
 }
 async function start() {
-  if (nodeService) {
-    token = null;
-    user = { name: "Guest" };
-  } else if (token) {
-    try {
-      user = await api("auth/me", undefined, bearer());
-    } catch (e) {
-      if (e.status === 401) signOut();
-      else
-        try {
-          user = JSON.parse(localStorage.getItem("passport_user_data"));
-        } catch {}
-    }
-  }
-  show(user ? 2 : 0);
-  if (!nodeService) googleConfig();
+  if (!(await checkSession())) return;
+  show(2);
   checkStatus().catch(() => {});
   setInterval(() => checkStatus().catch(() => {}), 60000);
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) location.reload();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) checkSession();
+  });
 }
 const actions = {
   pick,

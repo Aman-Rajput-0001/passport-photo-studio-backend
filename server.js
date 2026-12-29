@@ -69,16 +69,37 @@ app.use((req, res, next) => {
   }
   next();
 });
+const auth = require("./google-login").install(app, store.identity);
+const signInPage = fs.readFileSync(path.join(__dirname, "login.html"), "utf8");
+function gate(req, res, next) {
+  if (req.account) return next();
+  res.set({
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+    "Content-Security-Policy":
+      "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; connect-src 'self' https://accounts.google.com/gsi/; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
+  });
+  res.type("html").send(signInPage);
+}
 const studio = fs
   .readFileSync(path.join(__dirname, "index.html"), "utf8")
   .replace("<body>", '<body data-service="node">');
-app.get(["/", "/index.html", "/passport-photo-word-generator.html"], (_, res) =>
-  res.set("Cache-Control", "no-cache").type("html").send(studio),
+app.get(
+  ["/", "/index.html", "/passport-photo-word-generator.html"],
+  auth.read,
+  gate,
+  (_, res) =>
+    res.set("Cache-Control", "private, no-store").type("html").send(studio),
 );
 app.use(
   "/studio-assets",
+  (req, res, next) =>
+    ["/studio.css", "/login.js"].includes(req.path)
+      ? next()
+      : auth.guard(req, res, next),
   express.static(path.join(__dirname, "studio-assets"), { index: false }),
 );
+app.use("/vision", auth.guard);
 const vision = path.join(
   __dirname,
   "node_modules",
@@ -192,6 +213,7 @@ async function clean(buffer, mime) {
 }
 app.post(
   "/api/ai-enhance",
+  auth.guard,
   guard,
   withSettings,
   (req, res, next) => {
@@ -275,6 +297,13 @@ app.post(
 if (/^[a-z0-9_-]{8,128}$/i.test(adminPath)) {
   app.use(
     "/" + adminPath,
+    auth.read,
+    (req, res, next) =>
+      req.path === "/"
+        ? gate(req, res, next)
+        : req.account
+          ? next()
+          : res.sendStatus(401),
     createAdminRouter({
       basePath: "/" + adminPath,
       listUploads,
