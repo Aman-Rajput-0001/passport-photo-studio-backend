@@ -29,11 +29,10 @@ button {
   background: white;
   font-weight: 600;
   padding: 12px 17px;
-  transition: 0.16s;
+  transition: border-color 160ms, background-color 160ms, color 160ms;
 }
-button:hover {
+button:enabled:hover {
   border-color: var(--p);
-  transform: translateY(-1px);
 }
 button:focus-visible,
 select:focus-visible {
@@ -768,4 +767,87 @@ button:disabled {
     top: 10px;
     min-height: clamp(490px, 66vh, 660px);
   }
+}
+
+/* Keep the photo itself still while editing. Only the sample print moves. */
+@media (prefers-reduced-motion: no-preference) {
+  button {
+    transition: transform 150ms ease-out, border-color 160ms,
+      background-color 160ms, color 160ms;
+  }
+  button:enabled:active {
+    transform: scale(0.97);
+    transition-duration: 70ms;
+  }
+  .enter > .intro,
+  .enter > .hero,
+  :is(main.auth, main.enter) .stage,
+  :is(main.auth, main.enter) .panel:not(.hero) {
+    animation: studio-rise 280ms cubic-bezier(.2,.75,.3,1) backwards;
+  }
+  :is(main.auth, main.enter) .panel:not(.hero) {
+    animation-delay: 55ms;
+  }
+  :is(main.auth, main.enter) .frame {
+    animation: print-land 540ms cubic-bezier(.2,.8,.25,1) backwards;
+  }
+  :is(main.auth, main.enter) .tag,
+  .complete .big {
+    animation: stamp 360ms 160ms cubic-bezier(.2,.85,.35,1.4) backwards;
+  }
+  .enter .paper {
+    animation: studio-rise 320ms 65ms ease-out backwards;
+  }
+  .processing .big {
+    animation: develop 3.2s linear infinite;
+  }
+  .switch.switched::before {
+    animation: switch-off 180ms ease-out;
+  }
+  .switch.switched.on::before {
+    animation-name: switch-on;
+  }
+  .frame, .frame::after, .choice i {
+    transition: transform 260ms cubic-bezier(.2,.75,.25,1);
+  }
+  .stage.drag .frame {
+    transform: translateY(-6px) rotate(0deg) scale(1.03);
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  button:enabled:hover:not(:active) {
+    transform: translateY(-2px);
+  }
+  .choice:hover i {
+    transform: rotate(-7deg);
+  }
+  .stage:not(.drag) .art:hover .frame {
+    transform: translateY(-5px) rotate(-4deg);
+  }
+  .art:hover .frame::after {
+    transform: rotate(60deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button { transition: none; }
+}
+@keyframes studio-rise {
+  from { opacity: 0; transform: translateY(10px); }
+}
+@keyframes print-land {
+  from { opacity: 0; transform: translateY(20px) rotate(-13deg) scale(.96); }
+  72% { transform: translateY(-3px) rotate(-6deg); }
+}
+@keyframes stamp {
+  from { opacity: 0; scale: .7; }
+}
+@keyframes develop {
+  from { transform: rotate(-9deg); }
+  to { transform: rotate(351deg); }
+}
+@keyframes switch-on {
+  from { transform: translateX(-19px); }
+}
+@keyframes switch-off {
+  from { transform: translateX(19px); }
 }

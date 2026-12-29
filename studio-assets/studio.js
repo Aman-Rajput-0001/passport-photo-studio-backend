@@ -119,6 +119,7 @@ function quantity(x) {
   render();
 }
 function updateCopies(input) {
+  app.classList.remove("enter");
   q = Math.max(1, Math.min(80, Math.round(+input.value) || 1));
   page = 1;
   const temp = document.createElement("div");
@@ -473,14 +474,16 @@ function flip(k) {
   else if (k === "align") align = !align;
   else removeBg = !removeBg;
   render();
+  app.querySelector('.switch[name="' + k + '"]')?.classList.add("switched");
 }
 function show(i) {
   if (!user && i > 1 && i !== 9) i = 0;
   if ([4, 5, 6].includes(i) && !subject) i = 2;
+  const entering = n !== i || !app.hasChildNodes();
   n = i;
   page = 1;
   notify("");
-  render();
+  render(entering);
   window.scrollTo(0, 0);
 }
 function resetPhoto() {
@@ -744,8 +747,12 @@ async function downloadSheet(button) {
     button.textContent = "Download Word file";
   }
 }
-function render() {
+function render(entering = false) {
   stopPreview();
+  // Only animate navigation, never a settings change or a preview redraw.
+  app.classList.toggle("enter", entering);
+  app.classList.toggle("processing", n === 3);
+  app.classList.toggle("complete", n === 7);
   const active = !!user;
   const steps = [2, 4, 5, 6].includes(n)
     ? '<div class="steps">' +
