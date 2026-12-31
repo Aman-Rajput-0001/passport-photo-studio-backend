@@ -773,16 +773,16 @@ const check = (label, name, value) =>
   "></label>";
 const toggles = {
   registration: "Allow new registrations",
-  ai: "Gemini enhancements",
+  ai: "Optional cloud edits (requires server setup)",
   background: "Replace backgrounds",
-  clarity: "Auto clarity",
+  clarity: "On-device studio lighting",
   custom: "Custom photo sizes",
   download: "Word downloads",
 };
 const limits = {
   maxMB: ["Upload limit · MB", 15],
   maxCopies: ["Copies per sheet order", 80],
-  dailyAI: ["Daily AI requests per user", 100],
+  dailyAI: ["Daily cloud edits per user", 100],
 };
 function settings(data) {
   state = data;
@@ -949,12 +949,9 @@ function health(s) {
             "Google Sign-In",
             badge(s.google ? "Configured" : "Missing", !s.google),
           ) +
+          td("Cloud editing", badge(s.gemini ? "Configured" : "Off")) +
           td(
-            "Gemini",
-            badge(s.gemini ? "Configured" : "Unavailable", !s.gemini),
-          ) +
-          td(
-            "Local models",
+            "On-device photo tools",
             badge(s.models ? "Files present" : "Missing", !s.models),
           ),
       ) +

@@ -4,6 +4,9 @@ let n = 2,
   q = 8,
   bg = "#ffffff",
   removeBg = true,
+  detailed =
+    !navigator.connection?.saveData &&
+    !(navigator.deviceMemory && navigator.deviceMemory <= 2),
   auto = true,
   vals = [0, 0, 0, 16],
   maintenance = false,
@@ -125,19 +128,34 @@ function setup() {
         hint(bg.toUpperCase()) +
         "</div>"
       : "") +
+    (n === 2 && limits.background && removeBg
+      ? row(
+          "<b>Fine hair detail</b>" +
+            hint("Sharper cutout · 40 MB on first use"),
+          toggle("detailed"),
+          "line",
+        )
+      : "") +
     (limits.clarity
       ? row(
-          "<b>Auto clarity</b>" + hint("Balance light and colour"),
+          "<b>Studio lighting</b>" +
+            hint("Balance facial shadows and sharpen detail"),
           toggle("auto"),
           "line",
         )
       : "") +
+    (n === 4 ? enhancement() : "") +
     (n == 2
       ? B("↑　Choose photo", "pick", "primary wide")
       : mainBtn("Preview " + q + " copies　→", 6) + go("Edit photo", 5))
   );
 }
 let custom = false;
+function enhancement() {
+  if (localCopy) return B("Restore local photo", "restore", "selected");
+  if (!gemini) return "";
+  return B("Improve lighting with Gemini", "enhance", "flat purple");
+}
 function edit() {
   return (
     row("<h2>Adjust photo</h2>", B("Reset", "resetEdits", "flat purple")) +
@@ -158,11 +176,7 @@ function edit() {
       )
       .join("") +
     framing() +
-    (localCopy
-      ? B("Restore local photo", "restore", "selected")
-      : gemini
-        ? B("Optional Gemini edit", "enhance", "flat purple")
-        : "") +
+    enhancement() +
     mainBtn("Preview A4 sheet　→", 6)
   );
 }
@@ -532,10 +546,12 @@ let warning = "",
 const picker = document.getElementById("picker");
 
 function switchValue(k) {
+  if (k === "detailed") return detailed;
   return k === "auto" ? auto : k === "align" ? align : removeBg;
 }
 function flip(k) {
-  if (k === "auto") auto = !auto;
+  if (k === "detailed") detailed = !detailed;
+  else if (k === "auto") auto = !auto;
   else if (k === "align") align = !align;
   else removeBg = !removeBg;
   render();
@@ -647,7 +663,7 @@ async function prepare(file, ai = false) {
     if (
       !gemini ||
       !confirm(
-        "Send this portrait to Google Gemini for optional editing? For official IDs, keep the local version.",
+        "Send the original portrait to Google Gemini to improve lighting and detail? This may change facial details. Keep the local version for official IDs.",
       )
     )
       return;
@@ -680,6 +696,7 @@ async function prepare(file, ai = false) {
     if (ai) {
       const form = new FormData();
       form.append("image", file);
+      form.append("background", removeBg ? "white" : "original");
       file = await api(
         "ai-enhance",
         form,
@@ -705,9 +722,17 @@ async function prepare(file, ai = false) {
         "Choose an image between 48 pixels per side and 50 megapixels.",
       );
     task.signal.throwIfAborted();
-    const result = await Portrait.analyze(image, task.signal);
+    const result = await Portrait.analyze(
+      image,
+      task.signal,
+      removeBg && detailed,
+    );
     task.signal.throwIfAborted();
     if (ai) {
+      if (subject?.face && (!result.face || (removeBg && !result.mask)))
+        throw Error(
+          "Gemini result could not be framed safely. Local photo retained.",
+        );
       localCopy = localCopy || subject;
     } else {
       resetPhoto();
@@ -720,7 +745,7 @@ async function prepare(file, ai = false) {
     if (task.signal.aborted) return;
     record("failed");
     if (ai) {
-      show(5);
+      show(previous);
       notify(error.message || "Gemini unavailable. Your local photo is safe.");
       return;
     }
@@ -929,17 +954,18 @@ function render(entering = false) {
       studio() + footer + '<small id="usage" class="centered"></small>';
     if (subject) paintPreview();
     document.getElementById("usage").textContent = localCopy
-      ? "Optional Gemini edit"
+      ? "Gemini edit · Review before printing"
       : subject
         ? [
+            "On device",
             subject.face && align ? "Eyes aligned" : "Manual framing",
             removeBg && subject.mask
-              ? "Background removed"
+              ? subject.method + " cutout"
               : "Original background",
             auto ? "Light balanced" : "Manual lighting",
             "300 DPI",
           ].join(" · ")
-        : "Standard processing stays on this device.";
+        : "Background and lighting are processed on this device.";
   }
 }
 async function checkStatus() {

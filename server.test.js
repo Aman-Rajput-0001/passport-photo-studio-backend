@@ -28,6 +28,7 @@ Object.assign(process.env, {
     crypto.scryptSync(password, salt, 64).toString("base64"),
   ].join("$"),
   STUDIO_AI_ACCESS_CODE: code,
+  STUDIO_ENABLE_CLOUD_EDIT: "true",
   GEMINI_API_KEY: key,
   GEMINI_MODEL: "test-model",
   STUDIO_TEST_DIR: scratch,
@@ -109,6 +110,11 @@ test("mandatory Google session, verification and revocation", async (t) => {
     "/api/auth/me",
     "/studio-assets/studio.js",
     "/vision/tasks.mjs",
+    "/vision/ort/ort.wasm.min.mjs",
+    "/vision/ort/ort-wasm-simd-threaded.wasm",
+    "/vision/ort/ort-wasm-simd-threaded.mjs",
+    "/studio-assets/models/modnet.onnx",
+    "/studio-assets/models/multiclass.tflite",
   ])
     assert.equal((await get(path)).status, 401);
   assert.equal((await get("/api/ai-enhance", { method: "POST" })).status, 401);
@@ -488,8 +494,9 @@ test("validates bytes, strips metadata and keeps provider errors private", async
     .png()
     .withMetadata()
     .toBuffer();
-  const send = (data) => {
+  const send = (data, background = "original") => {
     const body = new FormData();
+    body.append("background", background);
     body.append(
       "image",
       new Blob([data], { type: "image/png" }),
@@ -513,7 +520,16 @@ test("validates bytes, strips metadata and keeps provider errors private", async
       "base64",
     );
     assert.equal((await sharp(buf).metadata()).exif, undefined);
+    const prompt = JSON.parse(options.body).contents[0].parts[0].text;
+    assert.match(
+      prompt,
+      calls === 2 ? /plain white/ : /Keep the original background/,
+    );
     if (calls === 1) return new Response(key, { status: 429 });
+    if (calls === 3)
+      return Response.json({
+        candidates: [{ content: { parts: [{ text: "no image" }] } }],
+      });
     return Response.json({
       candidates: [
         {
@@ -536,9 +552,12 @@ test("validates bytes, strips metadata and keeps provider errors private", async
   const error = await send(image);
   assert.equal(error.status, 429);
   assert(!(await error.text()).includes(key));
-  const ok = await send(image);
+  const ok = await send(image, "white");
   assert.equal(ok.status, 200);
   assert.equal(ok.headers.get("content-type"), "image/jpeg");
+  const empty = await send(image);
+  assert.equal(empty.status, 502);
+  assert.match((await empty.json()).error, /no edited image/);
   assert.equal(fs.existsSync(path.join(scratch, "uploads")), false);
 });
 test("maintenance enforces server gates, closes registration and restores on schedule", async (t) => {

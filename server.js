@@ -16,6 +16,7 @@ const key = process.env.GEMINI_API_KEY || "";
 const access = process.env.STUDIO_AI_ACCESS_CODE || "";
 const model = process.env.GEMINI_MODEL || "gemini-2.5-flash-image";
 const enabled =
+  process.env.STUDIO_ENABLE_CLOUD_EDIT === "true" &&
   key.length > 16 &&
   !key.startsWith("your_") &&
   access.length >= 16 &&
@@ -128,7 +129,11 @@ app.use(
   express.static(path.join(__dirname, "studio-assets"), {
     index: false,
     setHeaders(res, file) {
-      if (file.endsWith(".tflite") || file.endsWith("jszip.min.js"))
+      if (
+        file.endsWith(".onnx") ||
+        file.endsWith(".tflite") ||
+        file.endsWith("jszip.min.js")
+      )
         cacheLibrary(res);
     },
   }),
@@ -139,6 +144,18 @@ function cacheLibrary(res) {
   res.set(libraryHeaders);
 }
 app.use("/vision", auth.guard);
+for (const filename of [
+  "ort.wasm.min.mjs",
+  "ort-wasm-simd-threaded.mjs",
+  "ort-wasm-simd-threaded.wasm",
+]) {
+  app.get("/vision/ort/" + filename, (_, res) =>
+    res.sendFile(
+      path.join(__dirname, "node_modules", "onnxruntime-web", "dist", filename),
+      { headers: libraryHeaders },
+    ),
+  );
+}
 const vision = path.join(
   __dirname,
   "node_modules",
@@ -314,7 +331,11 @@ app.post(
               {
                 parts: [
                   {
-                    text: "Correct light and white balance gently. Preserve identity, natural skin, facial geometry, expression, hair, clothing, pose and composition. No beauty edits. Return one image.",
+                    text:
+                      "Edit only the provided photograph. Balance uneven facial lighting, soften harsh shadows under the nose and chin, recover highlights and reduce noise while retaining skin texture. Preserve identity, pose, expression, skin tone, facial geometry, ears, hair, clothing and original framing. No beautification, redrawing or invented details. Return one image. " +
+                      (req.body.background === "white" && limits.background
+                        ? "Replace the background with plain white, accurately retaining hair strands and both ears. Remove coloured spill around the outline."
+                        : "Keep the original background."),
                   },
                   {
                     inlineData: {
@@ -333,6 +354,11 @@ app.post(
         return res
           .status(429)
           .json({ error: "Gemini quota unavailable. Local photo retained." });
+      if ([400, 401, 403, 404].includes(response.status))
+        return res.status(502).json({
+          error:
+            "Gemini rejected the request. Check model and API access. Local photo retained.",
+        });
       if (!response.ok) throw Error();
       const chunks = [];
       let length = 0;
@@ -341,9 +367,15 @@ app.post(
         if (length > 24000000) throw Error();
         chunks.push(chunk);
       }
-      const parts = JSON.parse(Buffer.concat(chunks)).candidates[0].content
-        .parts;
-      const result = parts.find((p) => p.inlineData?.data).inlineData;
+      const parts = JSON.parse(Buffer.concat(chunks)).candidates?.[0]?.content
+        ?.parts;
+      const result = parts?.find(
+        (p) => p.inlineData?.data && !p.thought,
+      )?.inlineData;
+      if (!result)
+        return res.status(502).json({
+          error: "Gemini returned no edited image. Local photo retained.",
+        });
       const output = await clean(
         Buffer.from(result.data, "base64"),
         result.mimeType,
