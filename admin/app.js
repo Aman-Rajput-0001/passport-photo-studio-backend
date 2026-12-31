@@ -129,6 +129,8 @@ function lock() {
   csrf = null;
   serial++;
   rows = [];
+  days = [];
+  search = "";
   state = null;
   modal.close();
   modal.replaceChildren();
@@ -141,6 +143,14 @@ function lock() {
     otp +
     '<small>First visit? Leave the code blank to set up your authenticator.</small><button class="primary">Continue →</button></form><a href="/">Back to studio</a></section></main>';
 }
+function ownerRequired() {
+  lock();
+  root.innerHTML =
+    '<main class="login"><section class="card">' +
+    brand +
+    '<h1>Owner sign-in required</h1><p role="alert">Your Google session ended or switched accounts. Sign in to the studio with the owner account, then open Admin again.</p>' +
+    '<p>If another account is active, sign out of it first. No admin code is needed until you return.</p><a href="/">Open studio →</a></section></main>';
+}
 async function api(route, data) {
   const r = await fetch("./api/" + route, {
     cache: "no-store",
@@ -152,13 +162,22 @@ async function api(route, data) {
   });
   const out = await r.json().catch(() => null);
   if (!r.ok || !out) {
-    if (
-      (r.status === 404 || r.status === 401) &&
-      csrf &&
-      (!data || out?.error?.includes("session"))
-    )
+    if (r.status === 404) {
+      ownerRequired();
+      throw Error("Sign in with the owner Google account first.");
+    }
+    if (csrf && r.status === 401 && (!data || out?.error?.includes("session")))
       login();
-    throw Error(out?.error || "Could not complete the request. Retry.");
+    if (r.status === 403 && csrf) {
+      login();
+      throw Error("The admin session changed. Unlock the console again.");
+    }
+    throw Error(
+      out?.error ||
+        "Request failed (HTTP " +
+          r.status +
+          "). Refresh the console and retry.",
+    );
   }
   if (csrf) {
     clearTimeout(expiry);
@@ -181,10 +200,18 @@ function secure(title, route, data, extra = "") {
   $("#verify").elements.code.required = true;
   $("#verify").onsubmit = (e) =>
     submit(e, async (values) => {
-      await api(route, { ...data, ...values });
+      await api(route, {
+        ...data,
+        ...values,
+        code: values.code.trim().replace(/\s/g, ""),
+      });
       modal.close();
       modal.replaceChildren();
-      toast("Changes saved");
+      toast(
+        route === "resume"
+          ? "Maintenance is off. Visitors can use the studio."
+          : "Changes saved",
+      );
       if (route === "security") login();
       else await load();
     });
@@ -200,7 +227,10 @@ async function submit(e, run) {
   } catch (err) {
     toast(err.message);
     const code = form.elements.code;
-    if (code) code.value = "";
+    if (code) {
+      code.value = "";
+      code.focus();
+    }
   } finally {
     b.disabled = false;
   }
@@ -209,6 +239,7 @@ function login() {
   lock();
   $("#login").onsubmit = (e) =>
     submit(e, async (data) => {
+      data.code = data.code.trim().replace(/\s/g, "");
       const result = await api("login", data);
       if (result.setup) {
         $("#setup").innerHTML =
@@ -755,7 +786,10 @@ const limits = {
 };
 function settings(data) {
   state = data;
-  const c = data.controls;
+  const c =
+    data.phase === "expired"
+      ? { ...data.controls, start: null, end: null }
+      : data.controls;
   const schedule = (a, b) =>
     field("Start · local time", "start", "datetime-local", local(a)) +
     field("End · local time", "end", "datetime-local", local(b));
@@ -813,9 +847,24 @@ function settings(data) {
     '<h1>Website controls</h1><form id="settings"><div class="equal">' +
     card(
       "Maintenance",
-      check("Enable maintenance", "maintenance", data.maintenance) +
-        '<p>Leave dates empty for manual control. The owner retains access. Times use your device clock.</p><label>Maintenance message or public notice<textarea name="message" maxlength="500">' +
-        esc(data.message) +
+      check(
+        "Enable maintenance",
+        "maintenance",
+        data.maintenance && data.phase !== "expired",
+      ) +
+        (data.maintenance
+          ? btn(
+              data.phase === "scheduled"
+                ? "Cancel scheduled maintenance"
+                : data.phase === "expired"
+                  ? "Clear expired schedule"
+                  : "Bring site online now",
+              "resume",
+              "primary",
+            )
+          : "") +
+        '<p>For manual maintenance leave both dates empty. The owner keeps access. Switch off to clear the schedule. Times are local.</p><label>Maintenance message or public notice<textarea name="message" maxlength="500">' +
+        esc(data.phase === "expired" ? "" : data.message) +
         "</textarea></label>" +
         schedule(c.start, c.end) +
         btn("Preview", "preview"),
@@ -935,12 +984,12 @@ async function load() {
   try {
     const status = await api("site-state");
     if (id !== serial) return;
-    const c = status.controls,
-      live =
-        status.maintenance &&
-        (!c.start || Date.parse(c.start) <= Date.now()) &&
-        (!c.end || Date.parse(c.end) > Date.now());
-    $("#signal").textContent = live ? "Maintenance" : "Studio online";
+    const live = status.phase === "active";
+    $("#signal").textContent = live
+      ? "Maintenance"
+      : status.phase === "scheduled"
+        ? "Scheduled"
+        : "Studio online";
     $("#signal").classList.toggle("warn", live);
     let build;
     if (screen === "Overview" || screen === "Analytics") {
@@ -1024,18 +1073,36 @@ function wire() {
         offset = 0;
         return load();
       });
-  if ($("#settings"))
+  if ($("#settings")) {
+    const form = $("#settings"),
+      toggle = form.elements.maintenance;
+    const dates = () => {
+      form.elements.start.disabled = form.elements.end.disabled =
+        !toggle.checked;
+    };
+    toggle.onchange = dates;
+    dates();
     $("#settings").onsubmit = (e) =>
       submit(e, (v) => {
         const controls = { start: iso(v.start), end: iso(v.end) };
+        if (
+          controls.end &&
+          (Date.parse(controls.end) <= Date.now() ||
+            (controls.start && controls.end <= controls.start))
+        )
+          throw Error(
+            "End time must be in the future and after the start time.",
+          );
         for (const k in toggles) controls[k] = !!v[k];
         for (const k in limits) controls[k] = Number(v[k]);
         secure("Save website controls?", "site-state", {
+          updatedAt: state.updatedAt,
           maintenance: !!v.maintenance,
           message: v.message,
           controls,
         });
       });
+  }
   if ($("#announce"))
     $("#announce").onsubmit = (e) =>
       submit(e, (v) =>
@@ -1053,7 +1120,13 @@ document.addEventListener("click", async (e) => {
   if (!action) return;
   const i = Number(action.match(/\d+$/)?.[0]);
   try {
-    if (action.startsWith("page")) {
+    if (action === "resume")
+      secure(
+        "End maintenance and clear its message and schedule?",
+        "resume",
+        {},
+      );
+    else if (action.startsWith("page")) {
       screen = pages[i];
       filter = "all";
       offset = 0;
@@ -1127,6 +1200,20 @@ document.addEventListener("click", async (e) => {
   }
 });
 modal.addEventListener("close", () => modal.replaceChildren());
+// A Google sign-out or account change in a second tab invalidates this console.
+document.addEventListener("visibilitychange", async () => {
+  if (document.hidden || !csrf) return;
+  const previous = csrf;
+  try {
+    const session = await api("session");
+    if (previous === csrf && session.csrfToken !== previous) {
+      login();
+      toast("Admin session changed. Unlock again.");
+    }
+  } catch (error) {
+    if (csrf) toast(error.message);
+  }
+});
 window.addEventListener("pageshow", (e) => {
   if (e.persisted) location.reload();
 });
@@ -1138,4 +1225,8 @@ api("session")
     csrf = s.csrfToken;
     load();
   })
-  .catch(login);
+  .catch((error) => {
+    if ($("#root .login")) return;
+    login();
+    if (!error.message.includes("session required")) toast(error.message);
+  });

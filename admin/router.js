@@ -209,7 +209,17 @@ function createConsole({ basePath, store, secureCookies, enabled }) {
         await audit(c, "Authenticator enrolled");
         return { codes, version: digest(m.password_hash || hash) };
       }
-      const ctr = verifyCode(reveal(m.encrypted), code, m.counter);
+      const secret = reveal(m.encrypted);
+      const ctr = verifyCode(secret, code, m.counter);
+      if (
+        ctr === null &&
+        /^\d{6}$/.test(code) &&
+        otp(secret).validate({ token: code, window: 1 }) !== null
+      )
+        fail(
+          401,
+          "That code was already used. Wait for a new Authenticator code and retry.",
+        );
       if (ctr !== null)
         await c.query(
           "UPDATE passport_studio.admin_mfa SET counter=$1 WHERE owner=$2",

@@ -1,6 +1,7 @@
 "use strict";
 const {
   validControls,
+  maintenancePhase,
   validDate,
   defaults,
   audit,
@@ -161,6 +162,7 @@ ORDER BY a.created_at DESC,a.id LIMIT 30 OFFSET $3`,
       const state = await store.read();
       res.json({
         ...state,
+        phase: maintenancePhase(state),
         controls: { ...defaults, ...state.controls },
         announcements: await rows(
           "SELECT * FROM passport_studio.announcements ORDER BY id DESC LIMIT 60",
@@ -168,24 +170,61 @@ ORDER BY a.created_at DESC,a.id LIMIT 30 OFFSET $3`,
       });
     }),
   );
+  // Owner session, CSRF and fresh MFA are enforced by the parent router.
+  // Only remove maintenance fields. Unrelated feature controls stay intact.
+  router.post(
+    "/api/resume",
+    wrap(async (req, res) => {
+      const updated = await transaction(db, async (c) => {
+        const r = await c.query(
+          "UPDATE passport_studio.site_settings SET maintenance=false,message='',controls=controls - 'start' - 'end',updated_at=now() WHERE singleton AND maintenance RETURNING updated_at",
+        );
+        if (r.rowCount) await audit(c, "Maintenance disabled");
+        return !!r.rowCount;
+      });
+      res.json({ ok: true, updated });
+    }),
+  );
   router.post(
     "/api/site-state",
     wrap(async (req, res) => {
-      const { maintenance, message, controls } = req.body;
+      const { maintenance, message } = req.body;
+      const controls = maintenance
+        ? req.body.controls
+        : { ...req.body.controls, start: null, end: null };
       if (
         typeof maintenance !== "boolean" ||
         typeof message !== "string" ||
         message.length > 500 ||
-        !validControls(controls)
+        !validControls(controls) ||
+        (maintenance && controls.end && Date.parse(controls.end) <= Date.now())
       )
         fail(400, "Check dates and site limits.");
       await transaction(db, async (c) => {
-        await store.write({ maintenance, message, controls }, c);
+        const {
+          rows: [previous],
+        } = await c.query(
+          "SELECT maintenance,message,updated_at FROM passport_studio.site_settings WHERE singleton FOR UPDATE",
+        );
+        if (
+          req.body.updatedAt &&
+          Date.parse(req.body.updatedAt) !==
+            new Date(previous.updated_at).getTime()
+        )
+          fail(409, "Settings changed in another tab. Refresh before saving.");
+        const cleared =
+          !maintenance && previous.maintenance && message === previous.message;
+        await store.write(
+          { maintenance, message: cleared ? "" : message, controls },
+          c,
+        );
         await audit(
           c,
           maintenance
             ? "Maintenance enabled or scheduled"
-            : "Website settings saved",
+            : previous.maintenance
+              ? "Maintenance disabled"
+              : "Website settings saved",
         );
       });
       res.json({ ok: true });

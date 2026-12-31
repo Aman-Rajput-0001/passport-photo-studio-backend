@@ -242,7 +242,9 @@ test("admin cookies are scoped, CSRF required, logout revokes access", async () 
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({ username: "desk", password, ...body }),
     });
-  assert.equal((await post("login", { code: otp })).status, 401);
+  const replay = await post("login", { code: otp });
+  assert.equal(replay.status, 401);
+  assert.match((await replay.json()).error, /already used/);
   assert.equal(
     (
       await post("users", {
@@ -353,13 +355,36 @@ test("admin cookies are scoped, CSRF required, logout revokes access", async () 
   assert.equal(info.daily.at(-1).exports, 1);
   assert.equal(info.total, 2);
   assert.equal(info.active, 2);
+  const maintenanceControls = {
+    ...require("./admin/policy").defaults,
+    maxCopies: 17,
+    start: new Date(Date.now() - 60000).toISOString(),
+  };
+  await store.write({
+    maintenance: true,
+    message: "Maintenance notice",
+    controls: maintenanceControls,
+  });
+  const nextCode = new (require("otpauth").TOTP)({
+    secret: enrollment.secret,
+  }).generate({ timestamp: Date.now() + 30000 });
+  assert.equal((await post("resume", { code: nextCode })).status, 200);
+  const resumed = await store.read();
+  assert.equal(resumed.maintenance, false);
+  assert.equal(resumed.message, "");
+  assert.equal(resumed.controls.maxCopies, 17);
+  assert.ok(!resumed.controls.start && !resumed.controls.end);
   const saved = await get(settings, {
     method: "POST",
     headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify({
       maintenance: false,
       message: "Test notice",
-      controls: require("./admin/policy").defaults,
+      controls: {
+        ...require("./admin/policy").defaults,
+        start: "2030-01-01",
+        end: "2029-01-01",
+      },
       username: "desk",
       password,
       code: proof.codes[0],
@@ -418,6 +443,43 @@ test("admin cookies are scoped, CSRF required, logout revokes access", async () 
     (await post("login", { password: next, code: proof.codes[7] })).status,
     200,
   );
+});
+test("switching Google accounts invalidates admin access before any OTP check", async (t) => {
+  const before = await pool.query(
+    "SELECT counter FROM passport_studio.admin_mfa WHERE owner='abc'",
+  );
+  const sessionCount = async () =>
+    Number(
+      (
+        await pool.query(
+          "SELECT count(*) n FROM passport_studio.admin_sessions WHERE owner='abc'",
+        )
+      ).rows[0].n,
+    );
+  assert.ok(await sessionCount());
+  await get("/api/auth/logout", { method: "POST" });
+  assert.equal(await sessionCount(), 0);
+  accountCookie = await loginWithMock(t, "switch-test");
+  try {
+    for (const action of ["resume", "site-state"]) {
+      const response = await get("/testadmin123/api/" + action, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ maintenance: false, code: "000000" }),
+      });
+      assert.equal(response.status, 404);
+    }
+    assert.deepEqual(
+      (
+        await pool.query(
+          "SELECT counter FROM passport_studio.admin_mfa WHERE owner='abc'",
+        )
+      ).rows,
+      before.rows,
+    );
+  } finally {
+    accountCookie = await loginWithMock(t);
+  }
 });
 test("validates bytes, strips metadata and keeps provider errors private", async (t) => {
   const image = await sharp({
@@ -569,4 +631,43 @@ test("runtime permissions permit studio reads but deny schema and audit deletion
   } finally {
     await pool.query("RESET ROLE");
   }
+});
+
+test("scheduled states, owner bypass and resume rejection without an admin session", async (t) => {
+  const { defaults, effective, maintenancePhase } = require("./admin/policy");
+  const t0 = Date.now();
+  assert.equal(
+    maintenancePhase(
+      { maintenance: true, controls: { start: new Date(t0 + 1000) } },
+      t0,
+    ),
+    "scheduled",
+  );
+  assert.equal(
+    maintenancePhase(
+      { maintenance: true, controls: { end: new Date(t0) } },
+      t0,
+    ),
+    "expired",
+  );
+  await store.write({
+    maintenance: true,
+    message: "Closed for updates",
+    controls: { ...defaults, maxCopies: 17, start: null, end: null },
+  });
+  const state = await store.read();
+  assert.equal(effective(state, { sub: "other" }).maintenance, true);
+  assert.equal(effective(state, { sub: "abc" }).message, "");
+  assert.equal(
+    (
+      await get("/testadmin123/api/resume", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      })
+    ).status,
+    401,
+  );
+  assert.equal((await store.read()).maintenance, true);
+  await store.write({ maintenance: false, controls: defaults });
 });

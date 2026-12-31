@@ -38,18 +38,22 @@ function isOwner(account) {
     account?.sub === process.env.ADMIN_OWNER_SUB
   );
 }
+function maintenancePhase(state, now = Date.now()) {
+  if (!state.maintenance) return "online";
+  const { start, end } = state.controls || {};
+  if (end && Date.parse(end) <= now) return "expired";
+  if (start && Date.parse(start) > now) return "scheduled";
+  return "active";
+}
 function effective(state, account) {
-  const c = { ...defaults, ...state.controls },
-    now = Date.now();
-  const active =
-    state.maintenance &&
-    (!c.start || Date.parse(c.start) <= now) &&
-    (!c.end || Date.parse(c.end) > now);
+  const c = { ...defaults, ...state.controls };
+  const active = maintenancePhase(state) === "active";
   return {
     ...state,
     controls: c,
     maintenance: active && !isOwner(account),
-    message: state.maintenance && !active ? "" : state.message,
+    message:
+      state.maintenance && (!active || isOwner(account)) ? "" : state.message,
   };
 }
 async function transaction(pool, fn) {
@@ -76,6 +80,7 @@ module.exports = {
   validDate,
   validControls,
   isOwner,
+  maintenancePhase,
   effective,
   transaction,
   audit,

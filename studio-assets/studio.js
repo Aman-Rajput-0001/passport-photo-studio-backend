@@ -819,7 +819,7 @@ async function downloadSheet(button) {
       printPhoto().toBlob(resolve, "image/png"),
     );
     const { blob } = await buildDocx(await png.arrayBuffer(), q, w, h);
-    if (n !== 6 || !user) return;
+    if (n !== 6 || !user || !limits.download || maintenance) return;
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
     link.download = "passport-photos-" + w + "x" + h + ".docx";
@@ -944,7 +944,7 @@ function render(entering = false) {
 }
 async function checkStatus() {
   try {
-    applyState(await api("status"));
+    applyState(await api("status", undefined, {}, AbortSignal.timeout(10000)));
   } catch (error) {
     if (error.status === 401) {
       resetPhoto();
@@ -953,6 +953,7 @@ async function checkStatus() {
   }
 }
 function applyState(state) {
+  if (Date.parse(state.updatedAt) < Date.parse(settings.updatedAt)) return;
   const changed =
     gemini !== state.gemini ||
     JSON.stringify(limits) !== JSON.stringify(state.controls);
@@ -969,11 +970,16 @@ function applyState(state) {
   q = Math.min(q, limits.maxCopies);
   if (changed) page = 1;
   broadcast();
+  const messageChanged = statusMessage !== state.message;
   statusMessage = state.message;
   if (state.maintenance) {
-    maintenance = true;
-    job?.abort();
-    show(9);
+    if (!maintenance) {
+      maintenance = true;
+      job?.abort();
+      show(9);
+    } else if (changed || messageChanged) {
+      render();
+    }
   } else if (maintenance) {
     maintenance = false;
     show(user ? (subject ? 4 : 2) : 0);
@@ -986,9 +992,12 @@ async function start() {
   else if (!(await checkSession())) return;
   applyState(settings);
   if (!maintenance) show(2);
-  setInterval(() => {
-    if (!document.hidden) checkStatus().catch(() => {});
-  }, 30000);
+  async function poll() {
+    if (!document.hidden) await checkStatus().catch(() => {});
+    setTimeout(poll, maintenance ? 5000 : 30000);
+  }
+  setTimeout(poll, 30000);
+  window.addEventListener("online", () => checkStatus().catch(() => {}));
   window.addEventListener("pageshow", (e) => {
     if (e.persisted) location.reload();
   });
@@ -1008,7 +1017,8 @@ const actions = {
     resetPhoto();
     show(2);
   },
-  reload: () => location.reload(),
+  reload: () =>
+    checkStatus().catch(() => notify("Could not reconnect. Please try again.")),
   swatch: (button) => {
     bg = button.title;
     render();
