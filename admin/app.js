@@ -773,7 +773,7 @@ const check = (label, name, value) =>
   "></label>";
 const toggles = {
   registration: "Allow new registrations",
-  ai: "Optional cloud edits (requires server setup)",
+  ai: "PhotoRoom + Gemini",
   background: "Replace backgrounds",
   clarity: "On-device studio lighting",
   custom: "Custom photo sizes",
@@ -949,7 +949,7 @@ function health(s) {
             "Google Sign-In",
             badge(s.google ? "Configured" : "Missing", !s.google),
           ) +
-          td("Cloud editing", badge(s.gemini ? "Configured" : "Off")) +
+          td("PhotoRoom + Gemini", badge(s.gemini ? "Configured" : "Off")) +
           td(
             "On-device photo tools",
             badge(s.models ? "Files present" : "Missing", !s.models),

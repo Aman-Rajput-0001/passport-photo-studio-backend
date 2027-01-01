@@ -12,7 +12,7 @@ There are two processing locations:
 
 - **Browser:** crop, preview, brightness/contrast/saturation, sharpness,
   local Studio Clarity enhancement, and DOCX generation.
-- **Backend:** secure API calls to remove.bg and optional AI providers, upload
+- **Backend:** secure API calls to PhotoRoom and optional AI providers, upload
   metadata, admin authentication, logs, maintenance state, and developer
   messages.
 
@@ -77,37 +77,15 @@ connects Pages -> Render -> external providers.
 User selects file
   -> handleFile()
   -> optional POST /api/ai-enhance
-  -> optional POST /api/remove-bg
   -> processUploadedFile()
   -> canvas crop and local adjustments
   -> generate DOCX in the browser
   -> download file
 ```
 
-### Background removal flow
+### Cloud editing flow
 
-1. The frontend creates `FormData` and appends the file as `image`.
-2. `multer` validates the MIME type and enforces the 12 MB limit.
-3. `server.js` creates an upload record in SQLite.
-4. The backend sends multipart data to
-   `https://api.remove.bg/v1.0/removebg`.
-5. The response PNG is saved under `data/uploads/` and returned to the browser.
-6. SQLite is updated as completed or failed.
-
-The API key is read from `process.env.REMOVE_BG_API_KEY`, never from frontend
-code.
-
-### AI flow
-
-1. The frontend calls `POST /api/ai-enhance`.
-2. If `HF_API_TOKEN` exists, Hugging Face is tried first.
-3. Gemini is tried only when Hugging Face fails and `GEMINI_API_KEY` exists.
-4. If both providers fail, the frontend catches the error and continues with
-   the original image plus local Studio Clarity.
-
-The configured Swin2SR model is not supported by Hugging Face's free
-`hf-inference` provider. That is a provider compatibility issue, not a
-frontend upload issue.
+The server sends the cropped image as image_file to https://sdk.photoroom.com/v1/segment using the server-only PHOTOROOM_API_KEY. It validates the transparent PNG, places the cutout on white and sends only that result to Gemini. All photo bytes stay in memory during the request.
 
 ## 4. Backend concepts in `server.js`
 
@@ -175,11 +153,11 @@ with object storage such as S3, Cloudinary, or Supabase Storage.
 | Variable | Used for |
 | --- | --- |
 | `PORT` | HTTP port; Render supplies this |
-| `REMOVE_BG_API_KEY` | remove.bg authentication |
+| `PHOTOROOM_API_KEY` | PhotoRoom authentication |
 | `ALLOWED_ORIGINS` | CORS policy |
 | `HF_API_TOKEN` | optional Hugging Face authentication |
 | `HF_ENHANCE_MODEL` | Hugging Face model name |
-| `GEMINI_API_KEY` | optional Gemini fallback |
+| `GEMINI_API_KEY` | lighting and texture |
 | `GEMINI_MODEL` | Gemini model name |
 | `ADMIN_USERNAME` | admin login name |
 | `ADMIN_PASSWORD_HASH` | scrypt password hash |

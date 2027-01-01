@@ -64,7 +64,7 @@ function track(app, store, auth, settings) {
             );
           else if (
             kind === "job" &&
-            ["local", "Gemini"].includes(mode) &&
+            ["local", "Gemini", "PhotoRoom"].includes(mode) &&
             ["completed", "failed"].includes(status) &&
             ["image/png", "image/jpeg", "image/webp", "other"].includes(
               format,

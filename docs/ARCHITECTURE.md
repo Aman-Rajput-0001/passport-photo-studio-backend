@@ -8,36 +8,20 @@ details behind AI-generated code.
 ```text
 Browser (passport-photo-word-generator.html)
         |
-        | HTTP: /api/status, /api/remove-bg, /api/ai-enhance
+        | HTTP: /api/status, /api/ai-enhance
         v
 Node + Express (server.js)
         |
-        +--> remove.bg API       (background removal)
-        +--> Hugging Face API    (optional AI enhancement)
-        +--> Gemini API          (optional future fallback)
-        +--> SQLite              (upload metadata)
-        +--> data/uploads/       (image files)
-        |
+        +--> PhotoRoom (cutout) then Gemini (lighting)
+        +--> Neon PostgreSQL (metadata)
         +--> admin/router.js     (private admin APIs)
 ```
 
 ## Request lifecycle
 
-### Background removal
+### Background removal and lighting
 
-1. The browser selects an image.
-2. `multer` receives it in memory and checks that it is an image.
-3. `server.js` sends the image and background settings to remove.bg.
-4. The PNG response is returned to the browser.
-5. Upload metadata and original/processed files are saved in `data/`.
-
-### AI enhancement
-
-1. The browser sends the original image to `POST /api/ai-enhance`.
-2. The server tries Hugging Face first when `HF_API_TOKEN` exists.
-3. Gemini is tried only when Hugging Face fails and Gemini is configured.
-4. If both providers fail, the browser keeps the original file and uses its
-   local Studio Clarity processing.
+After consent, the authenticated browser sends a cropped portrait to POST /api/ai-enhance. The server checks the studio code and limits, strips metadata and sends the file to PhotoRoom. Only the validated white-backed cutout goes to Gemini. A failed first stage stops processing. If lighting fails, the cutout can still be used for the Word export.
 
 The API keys stay in the backend `.env`; they must never be placed in HTML or
 browser JavaScript.
@@ -80,10 +64,10 @@ src/
     logging.js            # request/event logging
   routes/
     health.js
-    image.js              # remove-bg and ai-enhance
+    image.js              # cloud editing
     status.js
   services/
-    remove-bg.js
+    photoroom.js
     ai-enhancement.js
   app.js
   server.js               # only starts the HTTP server

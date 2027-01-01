@@ -4,9 +4,6 @@ let n = 2,
   q = 8,
   bg = "#ffffff",
   removeBg = true,
-  detailed =
-    !navigator.connection?.saveData &&
-    !(navigator.deviceMemory && navigator.deviceMemory <= 2),
   auto = true,
   vals = [0, 0, 0, 16],
   maintenance = false,
@@ -103,10 +100,10 @@ function setup() {
           .join("") +
         "</div>"
       : "") +
-    (limits.background
+    (limits.background && !localCopy
       ? row("<b>Replace background</b>", toggle("removeBg"), "line")
       : "") +
-    (removeBg
+    (removeBg && !localCopy
       ? '<div class="swatches">' +
         ["#ffffff", "#a9cdea", "#f3f3f3", "#e8eef5"]
           .map((c, i) =>
@@ -128,15 +125,7 @@ function setup() {
         hint(bg.toUpperCase()) +
         "</div>"
       : "") +
-    (n === 2 && limits.background && removeBg
-      ? row(
-          "<b>Fine hair detail</b>" +
-            hint("Sharper cutout · 40 MB on first use"),
-          toggle("detailed"),
-          "line",
-        )
-      : "") +
-    (limits.clarity
+    (limits.clarity && !localCopy
       ? row(
           "<b>Studio lighting</b>" +
             hint("Balance facial shadows and sharpen detail"),
@@ -153,8 +142,11 @@ function setup() {
 let custom = false;
 function enhancement() {
   if (localCopy) return B("Restore local photo", "restore", "selected");
-  if (!gemini) return "";
-  return B("Improve lighting with Gemini", "enhance", "flat purple");
+  if (!gemini || !limits.background)
+    return hint("Cloud removal and lighting unavailable. Using device tools.");
+  if (!subject.face)
+    return hint("Choose a single clear face for cloud editing.");
+  return B("PhotoRoom cutout + Gemini lighting", "enhance", "flat purple");
 }
 function edit() {
   return (
@@ -329,7 +321,7 @@ function processPhoto(maxSide = Infinity) {
   const pxW = Math.round((w * scale) / 25.4),
     pxH = Math.round((h * scale) / 25.4);
   const out = Portrait.draw(subject, pxW, pxH, {
-    auto,
+    auto: auto && !localCopy,
     align,
     background: removeBg,
     frame,
@@ -546,12 +538,10 @@ let warning = "",
 const picker = document.getElementById("picker");
 
 function switchValue(k) {
-  if (k === "detailed") return detailed;
   return k === "auto" ? auto : k === "align" ? align : removeBg;
 }
 function flip(k) {
-  if (k === "detailed") detailed = !detailed;
-  else if (k === "auto") auto = !auto;
+  if (k === "auto") auto = !auto;
   else if (k === "align") align = !align;
   else removeBg = !removeBg;
   render();
@@ -658,12 +648,14 @@ function restoreLocal() {
 async function prepare(file, ai = false) {
   if (!(await checkSession())) return;
   if (job || maintenance) return;
-  let code;
+  let code, processing;
   if (ai) {
     if (
       !gemini ||
+      !limits.background ||
+      !subject?.face ||
       !confirm(
-        "Send the original portrait to Google Gemini to improve lighting and detail? This may change facial details. Keep the local version for official IDs.",
+        "Send the framed portrait to PhotoRoom, then send only its white-background cutout to Google Gemini for lighting and texture? This uses API credits. Review facial details before printing.",
       )
     )
       return;
@@ -677,16 +669,22 @@ async function prepare(file, ai = false) {
     track({
       kind: "job",
       status,
-      mode: ai ? "Gemini" : "local",
+      mode: ai
+        ? processing === "photoroom-gemini"
+          ? "Gemini"
+          : "PhotoRoom"
+        : "local",
       bytes: Math.min(input.size, 2147483647),
       format: ["image/jpeg", "image/png", "image/webp"].includes(input.type)
         ? input.type
         : "other",
-      background: removeBg ? bg : "original",
+      background: ai ? "#ffffff" : removeBg ? bg : "original",
       duration: Math.round(performance.now() - started),
     });
   const task = (job = new AbortController());
-  busy = ai ? "Requesting Gemini edit…" : "Framing and lighting…";
+  busy = ai
+    ? "Removing background, then editing with Gemini…"
+    : "Framing and lighting…";
   show(3);
   try {
     if (!["image/jpeg", "image/png", "image/webp"].includes(file.type))
@@ -695,14 +693,19 @@ async function prepare(file, ai = false) {
       throw Error("This file exceeds " + limits.maxMB + " MB.");
     if (ai) {
       const form = new FormData();
-      form.append("image", file);
-      form.append("background", removeBg ? "white" : "original");
-      file = await api(
+      const portrait = await new Promise((resolve) =>
+        subject.source.toBlob(resolve, "image/jpeg", 0.96),
+      );
+      if (!portrait) throw Error("Unable to prepare the portrait.");
+      form.append("image", portrait, "portrait.jpg");
+      const edited = await api(
         "ai-enhance",
         form,
         { "X-Studio-Code": code },
-        AbortSignal.any([task.signal, AbortSignal.timeout(75000)]),
+        AbortSignal.any([task.signal, AbortSignal.timeout(105000)]),
       );
+      file = edited.blob;
+      processing = edited.processing;
     }
     const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer());
     const head = String.fromCharCode(...bytes);
@@ -722,17 +725,14 @@ async function prepare(file, ai = false) {
         "Choose an image between 48 pixels per side and 50 megapixels.",
       );
     task.signal.throwIfAborted();
-    const result = await Portrait.analyze(
-      image,
-      task.signal,
-      removeBg && detailed,
-    );
+    const result = await Portrait.analyze(image, task.signal, ai);
     task.signal.throwIfAborted();
     if (ai) {
-      if (subject?.face && (!result.face || (removeBg && !result.mask)))
+      if (!result.face)
         throw Error(
-          "Gemini result could not be framed safely. Local photo retained.",
+          "Cloud result could not be framed safely. Local photo retained.",
         );
+      result.processing = processing;
       localCopy = localCopy || subject;
     } else {
       resetPhoto();
@@ -740,7 +740,7 @@ async function prepare(file, ai = false) {
     }
     subject = result;
     record("completed");
-    show(ai ? 5 : 4);
+    show(ai || !result.face ? 5 : 4);
   } catch (error) {
     if (task.signal.aborted) return;
     record("failed");
@@ -769,9 +769,9 @@ function framing() {
           '<input aria-label="' +
           label +
           '" type="range" min="' +
-          [75, -40, -40, -30][i] +
+          [60, -200, -200, -180][i] +
           '" max="' +
-          [250, 40, 40, 30][i] +
+          [800, 200, 200, 180][i] +
           '" step="' +
           (i === 3 ? 0.5 : 1) +
           '" value="' +
@@ -939,11 +939,16 @@ function render(entering = false) {
     if (subject) {
       warning = [
         ...subject.notes,
-        removeBg && !subject.mask
+        !localCopy && removeBg && !subject.mask
           ? "Background retained. Check the photo or select another portrait."
           : "",
         localCopy
-          ? "Gemini edit. Review identity or restore the local photo."
+          ? subject.processing === "photoroom-gemini"
+            ? "Gemini edit. Review identity or restore the local photo."
+            : (subject.processing === "photoroom-quota"
+                ? "Gemini quota reached. "
+                : "Gemini lighting unavailable. ") +
+              "PhotoRoom cutout ready for printing."
           : "",
       ]
         .filter(Boolean)
@@ -954,7 +959,9 @@ function render(entering = false) {
       studio() + footer + '<small id="usage" class="centered"></small>';
     if (subject) paintPreview();
     document.getElementById("usage").textContent = localCopy
-      ? "Gemini edit · Review before printing"
+      ? subject.processing === "photoroom-gemini"
+        ? "PhotoRoom cutout · Gemini lighting · Review before printing"
+        : "PhotoRoom cutout · No Gemini edits"
       : subject
         ? [
             "On device",
@@ -965,7 +972,7 @@ function render(entering = false) {
             auto ? "Light balanced" : "Manual lighting",
             "300 DPI",
           ].join(" · ")
-        : "Background and lighting are processed on this device.";
+        : "Local preview first. Cloud editing requires your confirmation.";
   }
 }
 async function checkStatus() {

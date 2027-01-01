@@ -276,12 +276,7 @@ ORDER BY a.created_at DESC,a.id LIMIT 30 OFFSET $3`,
       res.json({
         databaseMs,
         failures,
-        models: [
-          "face.tflite",
-          "selfie.tflite",
-          "multiclass.tflite",
-          "modnet.onnx",
-        ].every((k) =>
+        models: ["face.tflite", "selfie.tflite"].every((k) =>
           fs.existsSync(path.join(__dirname, "../studio-assets/models", k)),
         ),
         gemini: enabled,

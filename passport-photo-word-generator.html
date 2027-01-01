@@ -189,7 +189,7 @@
          <div class="bgchip" data-color="#e8eef5">Very light blue</div>
         </div>
         <label class="bg-custom" for="customBgColor">Custom background color <input id="customBgColor" type="color" value="#ffffff"></label>
-        <p class="bg-note">Automatically removes the background with the secure backend, then applies your selected color. Custom colors are sent to remove.bg.</p>
+        <p class="bg-note">This standalone page uses local cleanup. Use the signed-in studio for PhotoRoom and Gemini.</p>
       </div>
       <label class="ai-option" for="aiEnhanceToggle">
         <input type="checkbox" id="aiEnhanceToggle">
@@ -305,12 +305,10 @@
   // Local development: your Node/Express backend runs on port 8787.
   // For production, replace this with your deployed HTTPS backend URL.
   const BACKEND_URL = 'https://passport-photo-studio-backend.onrender.com';
-  const REMOVE_BG_ENDPOINT = `${BACKEND_URL.replace(/\/$/, '')}/api/remove-bg`;
   const AI_ENHANCE_ENDPOINT = `${BACKEND_URL.replace(/\/$/, '')}/api/ai-enhance`;
   const STATUS_ENDPOINT = `${BACKEND_URL.replace(/\/$/, '')}/api/status`;
   const USAGE_ENDPOINT = `${BACKEND_URL.replace(/\/$/, '')}/api/usage`;
   let toastTimer = null;
-  console.log('[Passport Photo] Background API configured:', REMOVE_BG_ENDPOINT);
 
   async function checkWebsiteStatus(){
     try{
@@ -504,102 +502,12 @@
     reader.readAsDataURL(workingFile);
   }
 
-  // Three-tier background cleanup, best quality first:
-  //   1. Backend proxy → remove.bg — best quality, works on any device,
-  //      no big model download. Requires BACKEND_URL to be set (see /backend folder).
-  //   2. On-device AI model (@imgly/background-removal) — good quality, runs fully in-browser,
-  //      but needs to download a ~40-80MB model on first use and a normal (non-sandboxed) tab.
-  //   3. Local zero-network chroma-key cleanup — always works, but only good for a plain,
-  //      evenly-lit background (wall/sheet). Last-resort fallback only.
   async function tryBackgroundCleanup(file, colorHex){
-    // Tier 1: backend (remove.bg)
-    if(REMOVE_BG_ENDPOINT){
-      try{
-        el('processingText').textContent = 'Removing background (AI)…';
-        const cutoutBlob = await removeBgViaBackend(file, colorHex);
-        return await compositeOnBackground(cutoutBlob, colorHex);
-      }catch(err){
-        console.error('[Passport Photo] Backend/remove.bg background removal failed:', err);
-        if(err.code === 'REMOVE_BG_LIMIT') throw err;
-      }
-    }
-
-    // Tier 2: on-device model
-    const removeBg = await getRemoveBackground();
-    if(removeBg){
-      try{
-        el('processingText').textContent = 'Removing background (on-device AI)…';
-        const cutoutBlob = await removeBg(file);
-        return await compositeOnBackground(cutoutBlob, colorHex);
-      }catch(err){
-        console.error('On-device AI background removal failed, falling back to local cleanup', err);
-      }
-    }
-
-    // Tier 3: local chroma-key fallback
+    // Offline cleanup for the legacy standalone file.
     el('bgWarning').textContent = 'Using quick on-device background cleanup (works best with a plain wall or sheet behind you). For best results, connect the AI backend (see setup notes) or open this file outside the sandboxed preview.';
     el('bgWarning').classList.remove('warn');
     el('bgWarning').classList.remove('hidden');
     return localBackgroundCleanup(file, colorHex);
-  }
-
-  // Calls the backend's /api/remove-bg endpoint, which proxies to remove.bg
-  // so the remove.bg API key never touches the browser.
-  // Returns a Blob of a transparent-background PNG cutout.
-  async function removeBgViaBackend(file, colorHex){
-    const formData = new FormData();
-    formData.append('image', file);
-    formData.append('backgroundColor', colorHex.replace('#', ''));
-    formData.append('quantity', el('quantity').value);
-    formData.append('widthMm', state.photoWidthMm);
-    formData.append('heightMm', state.photoHeightMm);
-
-    console.log('[Passport Photo] Sending image to backend:', REMOVE_BG_ENDPOINT, {
-      name: file.name,
-      type: file.type,
-      size: file.size
-    });
-
-    const controller = new AbortController();
-    const timeout = setTimeout(()=>controller.abort(), 30000);
-    let resp;
-    try{
-      resp = await fetch(REMOVE_BG_ENDPOINT, { method: 'POST', body: formData, signal: controller.signal });
-      console.log('[Passport Photo] Backend response:', resp.status, resp.statusText);
-    } finally {
-      clearTimeout(timeout);
-    }
-
-    if(!resp.ok){
-      const errorText = await resp.text();
-      console.error('[Passport Photo] Backend error response:', resp.status, errorText);
-      if(resp.status === 429){
-        refreshApiUsage();
-        const limitError = new Error('Monthly API limit reached. Contact Aman Singh at amansomvanshi36@gmail.com or 9871667497.');
-        limitError.code = 'REMOVE_BG_LIMIT';
-        throw limitError;
-      }
-
-      // Model can be "cold" on Hugging Face's free tier the first time it's called —
-      // the backend returns 503 with a retry-after hint in that case.
-      if(resp.status === 503){
-        let info = {};
-        try { info = JSON.parse(errorText); } catch {}
-        const waitMs = Math.min(20000, (info.estimated_time || 8) * 1000);
-        await new Promise(r=>setTimeout(r, waitMs));
-        const retryResp = await fetch(REMOVE_BG_ENDPOINT, { method: 'POST', body: formData });
-        if(!retryResp.ok){
-          const retryText = await retryResp.text();
-          console.error('[Passport Photo] Backend retry error:', retryResp.status, retryText);
-          throw new Error(`backend remove-bg retry failed: ${retryResp.status}`);
-        }
-        refreshApiUsage();
-        return await retryResp.blob();
-      }
-      throw new Error(`backend remove-bg failed: ${resp.status}: ${errorText}`);
-    }
-    refreshApiUsage();
-    return await resp.blob();
   }
 
   // Zero-network fallback: estimate the background color from the photo's edges,

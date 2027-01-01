@@ -59,7 +59,11 @@ async function api(path, data, headers = {}, signal, base = "/api/") {
     body: file ? data : JSON.stringify(data),
     signal,
   });
-  if (file && response.ok) return response.blob();
+  if (file && response.ok)
+    return {
+      blob: await response.blob(),
+      processing: response.headers.get("X-Studio-Result"),
+    };
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) {
     let detail = result?.detail ?? result?.error;

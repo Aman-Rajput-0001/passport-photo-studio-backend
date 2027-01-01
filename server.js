@@ -15,8 +15,10 @@ const adminPath = (process.env.ADMIN_PATH_SECRET || "")
 const key = process.env.GEMINI_API_KEY || "";
 const access = process.env.STUDIO_AI_ACCESS_CODE || "";
 const model = process.env.GEMINI_MODEL || "gemini-2.5-flash-image";
+const removalKey = process.env.PHOTOROOM_API_KEY || "";
 const enabled =
-  process.env.STUDIO_ENABLE_CLOUD_EDIT === "true" &&
+  process.env.STUDIO_ENABLE_CLOUD_EDIT !== "false" &&
+  removalKey.length >= 16 &&
   key.length > 16 &&
   !key.startsWith("your_") &&
   access.length >= 16 &&
@@ -129,11 +131,7 @@ app.use(
   express.static(path.join(__dirname, "studio-assets"), {
     index: false,
     setHeaders(res, file) {
-      if (
-        file.endsWith(".onnx") ||
-        file.endsWith(".tflite") ||
-        file.endsWith("jszip.min.js")
-      )
+      if (file.endsWith(".tflite") || file.endsWith("jszip.min.js"))
         cacheLibrary(res);
     },
   }),
@@ -144,18 +142,6 @@ function cacheLibrary(res) {
   res.set(libraryHeaders);
 }
 app.use("/vision", auth.guard);
-for (const filename of [
-  "ort.wasm.min.mjs",
-  "ort-wasm-simd-threaded.mjs",
-  "ort-wasm-simd-threaded.wasm",
-]) {
-  app.get("/vision/ort/" + filename, (_, res) =>
-    res.sendFile(
-      path.join(__dirname, "node_modules", "onnxruntime-web", "dist", filename),
-      { headers: libraryHeaders },
-    ),
-  );
-}
 const vision = path.join(
   __dirname,
   "node_modules",
@@ -202,7 +188,7 @@ app.get("/api/status", auth.guard, withSettings, (req, res) =>
 );
 app.post("/api/remove-bg", (_, res) =>
   res.status(410).json({
-    error: "Background removal now runs on your device. Reload the studio.",
+    error: "Use the signed-in studio to process photos.",
   }),
 );
 
@@ -255,6 +241,16 @@ function guard(req, res, next) {
   res.once("close", release);
   next();
 }
+async function readProviderBytes(response) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of response.body) {
+    length += chunk.length;
+    if (length > 24000000) throw Error();
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
 async function clean(buffer, mime) {
   const input = sharp(buffer, { limitInputPixels: 24000000, failOn: "error" });
   const info = await input.metadata();
@@ -279,15 +275,15 @@ async function clean(buffer, mime) {
 app.post(
   "/api/ai-enhance",
   auth.guard,
-  guard,
   withSettings,
   (req, res, next) => {
-    if (!req.siteSettings.controls.ai)
+    if (!req.siteSettings.controls.ai || !req.siteSettings.controls.background)
       return res.status(403).json({ error: "AI editing disabled." });
     if (req.siteSettings.maintenance)
       return res.status(503).json({ error: "Studio is under maintenance." });
     next();
   },
+  guard,
   upload.single("image"),
   async (req, res) => {
     const limits = req.siteSettings.controls;
@@ -313,6 +309,56 @@ app.post(
     }
     const abort = new AbortController();
     res.on("close", () => abort.abort());
+    let cutout;
+    try {
+      const form = new FormData();
+      form.append(
+        "image_file",
+        new Blob([image], { type: "image/jpeg" }),
+        "portrait.jpg",
+      );
+      form.append("format", "png");
+      const removed = await fetch("https://sdk.photoroom.com/v1/segment", {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(35000)]),
+        headers: { "x-api-key": removalKey, Accept: "image/png" },
+        body: form,
+      });
+      if (!removed.ok) {
+        const reason = [401, 403].includes(removed.status)
+          ? "Check PhotoRoom API access."
+          : [402, 429].includes(removed.status)
+            ? "Check PhotoRoom credits or quota."
+            : "Try a clearer portrait.";
+        return res.status(removed.status === 429 ? 429 : 502).json({
+          error:
+            "Background removal failed. " + reason + " Gemini was not called.",
+        });
+      }
+      const bytes = await readProviderBytes(removed);
+      const png = sharp(bytes, { limitInputPixels: 16000000, failOn: "error" });
+      const info = await png.metadata();
+      if (info.format !== "png" || !info.hasAlpha || (info.pages || 1) > 1)
+        throw Error();
+      const alpha = await png.clone().extractChannel("alpha").raw().toBuffer();
+      if (!alpha.some((a) => a < 32) || !alpha.some((a) => a > 224))
+        throw Error();
+      // Flatten only the returned cutout. No path sends the input to Gemini.
+      cutout = await clean(bytes, "image/png");
+    } catch {
+      if (!res.destroyed)
+        res
+          .status(502)
+          .json({
+            error:
+              "PhotoRoom returned no usable cutout. Gemini was not called.",
+          });
+      return;
+    }
+    if (res.destroyed || abort.signal.aborted) return;
+    const keepCutout = (reason) =>
+      res.set("X-Studio-Result", reason).type("image/jpeg").send(cutout);
     try {
       const response = await fetch(
         "https://generativelanguage.googleapis.com/v1beta/models/" +
@@ -333,14 +379,12 @@ app.post(
                   {
                     text:
                       "Edit only the provided photograph. Balance uneven facial lighting, soften harsh shadows under the nose and chin, recover highlights and reduce noise while retaining skin texture. Preserve identity, pose, expression, skin tone, facial geometry, ears, hair, clothing and original framing. No beautification, redrawing or invented details. Return one image. " +
-                      (req.body.background === "white" && limits.background
-                        ? "Replace the background with plain white, accurately retaining hair strands and both ears. Remove coloured spill around the outline."
-                        : "Keep the original background."),
+                      "Keep the plain white background unchanged. Do not crop or change the subject.",
                   },
                   {
                     inlineData: {
                       mimeType: "image/jpeg",
-                      data: image.toString("base64"),
+                      data: cutout.toString("base64"),
                     },
                   },
                 ],
@@ -350,42 +394,24 @@ app.post(
           }),
         },
       );
-      if (response.status === 429)
-        return res
-          .status(429)
-          .json({ error: "Gemini quota unavailable. Local photo retained." });
-      if ([400, 401, 403, 404].includes(response.status))
-        return res.status(502).json({
-          error:
-            "Gemini rejected the request. Check model and API access. Local photo retained.",
-        });
-      if (!response.ok) throw Error();
-      const chunks = [];
-      let length = 0;
-      for await (const chunk of response.body) {
-        length += chunk.length;
-        if (length > 24000000) throw Error();
-        chunks.push(chunk);
-      }
-      const parts = JSON.parse(Buffer.concat(chunks)).candidates?.[0]?.content
-        ?.parts;
+      if (response.status === 429) return keepCutout("photoroom-quota");
+      if (!response.ok) return keepCutout("photoroom-only");
+      const parts = JSON.parse(await readProviderBytes(response))
+        .candidates?.[0]?.content?.parts;
       const result = parts?.find(
         (p) => p.inlineData?.data && !p.thought,
       )?.inlineData;
-      if (!result)
-        return res.status(502).json({
-          error: "Gemini returned no edited image. Local photo retained.",
-        });
+      if (!result) return keepCutout("photoroom-only");
       const output = await clean(
         Buffer.from(result.data, "base64"),
         result.mimeType,
       );
-      res.type("image/jpeg").send(output);
+      res
+        .set("X-Studio-Result", "photoroom-gemini")
+        .type("image/jpeg")
+        .send(output);
     } catch {
-      if (!res.destroyed)
-        res
-          .status(502)
-          .json({ error: "Gemini unavailable. Local photo retained." });
+      if (!res.destroyed) keepCutout("photoroom-only");
     }
   },
 );

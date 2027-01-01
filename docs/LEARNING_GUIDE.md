@@ -42,8 +42,8 @@ For any feature, trace it in this order:
 5. Check the response handling in the browser.
 6. Check the terminal log for the same request.
 
-Example: for background removal, search for `remove-bg` in both the HTML and
-`server.js`, then follow the request from the browser to remove.bg and back.
+Example: for background removal, search for `ai-enhance` in both the HTML and
+`server.js`, then follow the request from the browser to PhotoRoom and back.
 
 ## Debugging checklist
 

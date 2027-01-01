@@ -30,6 +30,7 @@ Object.assign(process.env, {
   STUDIO_AI_ACCESS_CODE: code,
   STUDIO_ENABLE_CLOUD_EDIT: "true",
   GEMINI_API_KEY: key,
+  PHOTOROOM_API_KEY: "fake-photoroom-key-123",
   GEMINI_MODEL: "test-model",
   STUDIO_TEST_DIR: scratch,
 });
@@ -110,11 +111,6 @@ test("mandatory Google session, verification and revocation", async (t) => {
     "/api/auth/me",
     "/studio-assets/studio.js",
     "/vision/tasks.mjs",
-    "/vision/ort/ort.wasm.min.mjs",
-    "/vision/ort/ort-wasm-simd-threaded.wasm",
-    "/vision/ort/ort-wasm-simd-threaded.mjs",
-    "/studio-assets/models/modnet.onnx",
-    "/studio-assets/models/multiclass.tflite",
   ])
     assert.equal((await get(path)).status, 401);
   assert.equal((await get("/api/ai-enhance", { method: "POST" })).status, 401);
@@ -176,6 +172,12 @@ test("normal processing needs no remote upload", async () => {
     response.headers.get("content-security-policy"),
     /script-src-attr 'none'/,
   );
+  for (const path of [
+    "/studio-assets/models/modnet.onnx",
+    "/studio-assets/matte.js",
+    "/vision/ort/ort.wasm.min.mjs",
+  ])
+    assert.equal((await get(path)).status, 404);
   assert.equal((await get("/api/remove-bg", { method: "POST" })).status, 410);
   assert.equal((await get("/api/ai-enhance", { method: "POST" })).status, 403);
   assert.equal(
@@ -509,10 +511,42 @@ test("validates bytes, strips metadata and keeps provider errors private", async
     });
   };
   const real = global.fetch;
-  let calls = 0;
+  let calls = 0,
+    removals = 0;
+  const cutout = await sharp({
+    create: { width: 80, height: 100, channels: 4, background: "#00000000" },
+  })
+    .composite([
+      {
+        input: await sharp({
+          create: { width: 50, height: 60, channels: 3, background: "red" },
+        })
+          .png()
+          .toBuffer(),
+      },
+    ])
+    .png()
+    .toBuffer();
   t.mock.method(global, "fetch", async (dest, options) => {
     if (dest.startsWith(url)) return real(dest, options);
+    if (dest === "https://sdk.photoroom.com/v1/segment") {
+      removals++;
+      assert.equal(options.headers["x-api-key"], "fake-photoroom-key-123");
+      assert.equal(options.redirect, "error");
+      assert.equal(options.body.get("format"), "png");
+      const file = options.body.get("image_file");
+      assert.equal(file.type, "image/jpeg");
+      const src = Buffer.from(await file.arrayBuffer());
+      assert.equal((await sharp(src).metadata()).exif, undefined);
+      if (removals === 4)
+        return new Response("private provider message", { status: 403 });
+      return new Response(removals === 5 ? image : cutout, {
+        headers: { "Content-Type": "image/png" },
+      });
+    }
     calls++;
+    assert.equal(calls, removals);
+    assert.ok(dest.startsWith("https://generativelanguage.googleapis.com/"));
     assert.equal(options.headers["x-goog-api-key"], key);
     assert(!dest.includes(key));
     const buf = Buffer.from(
@@ -521,9 +555,12 @@ test("validates bytes, strips metadata and keeps provider errors private", async
     );
     assert.equal((await sharp(buf).metadata()).exif, undefined);
     const prompt = JSON.parse(options.body).contents[0].parts[0].text;
-    assert.match(
-      prompt,
-      calls === 2 ? /plain white/ : /Keep the original background/,
+    assert.match(prompt, /plain white/);
+    const rgb = await sharp(buf).raw().toBuffer();
+    assert.ok(rgb[0] > 245 && rgb[1] > 245 && rgb[2] > 245);
+    assert.ok(
+      rgb[(50 * 80 + 40) * 3 + 1] < 10,
+      "Gemini must receive the red cutout, not the white original",
     );
     if (calls === 1) return new Response(key, { status: 429 });
     if (calls === 3)
@@ -549,15 +586,27 @@ test("validates bytes, strips metadata and keeps provider errors private", async
   });
   assert.equal((await send("invalid")).status, 400);
   assert.equal(calls, 0);
+  assert.equal(removals, 0);
   const error = await send(image);
-  assert.equal(error.status, 429);
-  assert(!(await error.text()).includes(key));
+  assert.equal(error.status, 200);
+  assert.equal(error.headers.get("x-studio-result"), "photoroom-quota");
+  const fallback = Buffer.from(await error.arrayBuffer());
+  assert.equal((await sharp(fallback).metadata()).format, "jpeg");
   const ok = await send(image, "white");
   assert.equal(ok.status, 200);
   assert.equal(ok.headers.get("content-type"), "image/jpeg");
+  assert.equal(ok.headers.get("x-studio-result"), "photoroom-gemini");
   const empty = await send(image);
-  assert.equal(empty.status, 502);
-  assert.match((await empty.json()).error, /no edited image/);
+  assert.equal(empty.status, 200);
+  assert.equal(empty.headers.get("x-studio-result"), "photoroom-only");
+  assert.deepEqual(Buffer.from(await empty.arrayBuffer()), fallback);
+  for (let i = 0; i < 2; i++) {
+    const failed = await send(image);
+    assert.equal(failed.status, 502);
+    assert.match((await failed.json()).error, /Gemini was not called/);
+  }
+  assert.equal(removals, 5);
+  assert.equal(calls, 3);
   assert.equal(fs.existsSync(path.join(scratch, "uploads")), false);
 });
 test("maintenance enforces server gates, closes registration and restores on schedule", async (t) => {
