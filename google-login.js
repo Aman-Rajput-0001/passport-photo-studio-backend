@@ -209,6 +209,7 @@ function install(app, store, withSettings, enabled) {
       name: req.account.name,
       email: req.account.email,
       settings: {
+        historySession: require("./history").sessionTag(req),
         ...req.siteSettings,
         gemini: enabled && req.siteSettings.controls.ai,
       },

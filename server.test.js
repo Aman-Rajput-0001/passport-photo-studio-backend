@@ -739,3 +739,54 @@ test("scheduled states, owner bypass and resume rejection without an admin sessi
   assert.equal((await store.read()).maintenance, true);
   await store.write({ maintenance: false, controls: defaults });
 });
+
+test("private photo history across Google sessions", async (t) => {
+  accountCookie = undefined;
+  assert.equal((await get("/api/history")).status, 401);
+  const login = async (sub) => {
+    accountCookie = await loginWithMock(t, sub);
+    return (await (await get("/")).text()).match(/data-history="([^"]+)"/)[1];
+  };
+  const first = await login("saved-one");
+  const call = (tag, path = "", method = "GET", body) =>
+    get("/api/history" + path, {
+      method,
+      headers: { "X-History-Session": tag, "Content-Type": "image/png" },
+      body,
+    });
+  const png = await sharp({
+    create: { width: 413, height: 531, channels: 3, background: "red" },
+  })
+    .png()
+    .toBuffer();
+  const save = (data) => call(first, "?width=35&height=45", "POST", data);
+  assert.equal((await save(Buffer.from("fake png"))).status, 400);
+  assert.equal(
+    (await call(first, "?width=30&height=45", "POST", png)).status,
+    400,
+  );
+  const result = await save(png);
+  assert.equal(result.status, 200);
+  const { id } = await result.json();
+  assert.ok(id);
+  assert.equal((await (await save(png)).json()).id, id);
+  const second = await login("saved-two");
+  assert.equal((await save(png)).status, 401);
+  assert.deepEqual((await (await call(second)).json()).photos, []);
+  for (const method of ["GET", "DELETE"])
+    assert.equal((await call(second, "/" + id, method)).status, 404);
+  const again = await login("saved-one");
+  const photos = (await (await call(again)).json()).photos;
+  assert.equal(photos.length, 1);
+  assert.equal(photos[0].width, 35);
+  assert.equal(photos[0].id, id);
+  const file = await call(again, "/" + id);
+  assert.equal(file.headers.get("cache-control"), "private, no-store");
+  assert.equal(file.headers.get("content-type"), "image/png");
+  assert.equal(
+    (await sharp(Buffer.from(await file.arrayBuffer())).metadata()).height,
+    531,
+  );
+  assert.equal((await call(again, "/" + id, "DELETE")).status, 204);
+  assert.equal((await call(again, "/" + id)).status, 404);
+});

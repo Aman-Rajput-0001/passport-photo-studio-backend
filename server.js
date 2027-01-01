@@ -66,6 +66,8 @@ const auth = require("./google-login").install(
   withSettings,
   enabled,
 );
+const history = require("./history");
+history.install(app, store, auth, withSettings);
 const signInPage = fs.readFileSync(path.join(__dirname, "login.html"), "utf8");
 function gate(req, res, next) {
   if (req.account) return next();
@@ -111,7 +113,9 @@ app.get(
       .send(
         studio.replace(
           "<body ",
-          '<body data-account="' +
+          '<body data-history="' +
+            history.sessionTag(req) +
+            '" data-account="' +
             name +
             '" data-settings="' +
             settings +
@@ -182,6 +186,7 @@ app.get("/health", (_, res) => res.json({ ok: true }));
 require("./admin/events").track(app, store, auth, withSettings);
 app.get("/api/status", auth.guard, withSettings, (req, res) =>
   res.json({
+    historySession: history.sessionTag(req),
     ...req.siteSettings,
     gemini: enabled && req.siteSettings.controls.ai,
   }),
@@ -348,12 +353,9 @@ app.post(
       cutout = await clean(bytes, "image/png");
     } catch {
       if (!res.destroyed)
-        res
-          .status(502)
-          .json({
-            error:
-              "PhotoRoom returned no usable cutout. Gemini was not called.",
-          });
+        res.status(502).json({
+          error: "PhotoRoom returned no usable cutout. Gemini was not called.",
+        });
       return;
     }
     if (res.destroyed || abort.signal.aborted) return;

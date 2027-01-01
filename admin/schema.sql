@@ -30,3 +30,14 @@ CREATE INDEX IF NOT EXISTS exports_user ON passport_studio.photo_exports(google_
 CREATE INDEX IF NOT EXISTS logins_time ON passport_studio.google_logins(signed_in_at);
 CREATE INDEX IF NOT EXISTS google_session_by_user ON passport_studio.google_sessions(google_sub);
 CREATE INDEX IF NOT EXISTS audit_time ON passport_studio.admin_audit(created_at);
+
+CREATE TABLE IF NOT EXISTS passport_studio.saved_photos (
+ id uuid PRIMARY KEY,
+ google_sub text NOT NULL REFERENCES passport_studio.google_users ON DELETE CASCADE,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ width double precision NOT NULL CHECK (width BETWEEN 10 AND 100),
+ height double precision NOT NULL CHECK (height BETWEEN 10 AND 140),
+ digest text NOT NULL,
+ image bytea NOT NULL CHECK (octet_length(image) BETWEEN 1 AND 6291456),
+ UNIQUE(google_sub,digest)
+);

@@ -9,3 +9,5 @@ GRANT SELECT,INSERT,DELETE ON passport_studio.google_sessions TO passport_runtim
 GRANT SELECT,INSERT,UPDATE,DELETE ON passport_studio.admin_sessions TO passport_runtime;
 GRANT USAGE ON SEQUENCE passport_studio.google_logins_id_seq,passport_studio.announcements_id_seq,
  passport_studio.admin_audit_id_seq TO passport_runtime;
+
+GRANT SELECT,INSERT,DELETE ON passport_studio.saved_photos TO passport_runtime;

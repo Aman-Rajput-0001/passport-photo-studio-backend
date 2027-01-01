@@ -36,3 +36,7 @@ Run npm run db:check to initialize the settings table and verify a write inside 
 Set GOOGLE_CLIENT_ID to a Google OAuth Web application client ID. Register https://passport-photo-studio-backend.onrender.com and http://localhost:8787 as authorized JavaScript origins. A client secret is not needed. Configure DATABASE_URL before starting the service. Without the database or client ID the studio stays locked.
 
 Google supplies verified email and profile fields. Neon stores them under passport_studio.google_users, keyed by Google subject. Successful logins append to google_logins. Session cookies expire after seven days. Only session hashes are stored in google_sessions. Sign out on shared computers. Admin pages require a Google session and separate admin credentials. In-memory sign-in challenges assume a single instance.
+
+## Private history
+
+Save to History uploads only the final print PNG to Neon. The signed-in Google subject owns up to 20 distinct photos until deleted. Older activity records contain no photos. Apply the saved_photos table definition in admin/schema.sql and its grant in admin/runtime.sql before deploying. History downloads reuse the stored pixels without cloud editing.

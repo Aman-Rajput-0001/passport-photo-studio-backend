@@ -915,3 +915,52 @@ button:disabled {
     height: auto;
   }
 }
+
+.saved-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr));
+  gap: 18px;
+  margin: 24px 0;
+}
+.saved-grid article {
+  padding: 16px;
+  max-width: 360px;
+}
+.saved-frame {
+  height: 225px;
+  display: grid;
+  place-items: center;
+  background: #eeeaff;
+  border-radius: 14px;
+  margin-bottom: 16px;
+}
+.saved-frame img {
+  max-height: 200px;
+  max-width: 90%;
+  box-shadow: 0 5px 12px #24184d21;
+}
+.saved-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 14px;
+}
+.saved-actions button {
+  padding: 10px;
+}
+.saved-actions .flat {
+  margin-left: auto;
+  color: #a42242;
+}
+@media (max-width: 1100px) {
+  header {
+    height: auto;
+    flex-wrap: wrap;
+    padding-block: 12px;
+  }
+  header .steps {
+    order: 3;
+    width: 100%;
+    justify-content: center;
+  }
+}

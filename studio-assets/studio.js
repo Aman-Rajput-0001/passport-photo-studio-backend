@@ -191,6 +191,11 @@ function updateCopies(input) {
       temp.querySelectorAll(".panel .row b")[1].textContent;
   paintPreview();
 }
+const saveControl = () =>
+  B("Save to History", "savePhoto", "wide") +
+  hint(
+    "Keep this finished photo in your private studio history until you delete it. Your original is not saved.",
+  );
 function studio() {
   let max = Math.floor(193 / (w + 3)) * Math.floor(282 / (h + 5)),
     total = Math.ceil(q / max),
@@ -252,7 +257,8 @@ function studio() {
       '<div class="note"><b>Print at 100% scale</b><br>Turn off “Fit to page” to keep the exact photo size.</div>' +
       (limits.download
         ? B("↓　Download Word file", "download", "primary wide")
-        : "Word downloads are paused.")
+        : "Word downloads are paused.") +
+      saveControl()
     : n == 5
       ? edit()
       : setup();
@@ -569,6 +575,8 @@ function resetPhoto() {
   vals = [0, 0, 0, 16];
 }
 async function signOut() {
+  clearHistoryView();
+  app.replaceChildren();
   job?.abort();
   Portrait.release();
   resetPhoto();
@@ -576,6 +584,7 @@ async function signOut() {
     await api("auth/logout", {});
     location.replace("/");
   } catch {
+    show(maintenance ? 9 : 2);
     notify("Could not sign out. Retry before leaving this device.");
   }
 }
@@ -845,13 +854,7 @@ async function downloadSheet(button) {
     );
     const { blob } = await buildDocx(await png.arrayBuffer(), q, w, h);
     if (n !== 6 || !user || !limits.download || maintenance) return;
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = "passport-photos-" + w + "x" + h + ".docx";
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    downloadFile(blob, "passport-photos-" + w + "x" + h + ".docx");
     track({ kind: "export", copies: q });
     show(7);
   } catch {
@@ -864,6 +867,7 @@ async function downloadSheet(button) {
   }
 }
 function render(entering = false) {
+  clearHistoryView();
   stopPreview();
   // Only animate navigation, never a settings change or a preview redraw.
   app.classList.toggle("enter", entering);
@@ -893,6 +897,9 @@ function render(entering = false) {
             esc(document.body.dataset.console) +
             '">Admin</a>'
           : "") +
+        (!maintenance && n !== 3
+          ? B("History", "history", n === 10 ? "flat on" : "flat")
+          : "") +
         B("Sign out", "signout", "flat") +
         '<span class="avatar" title="' +
         esc(user.name) +
@@ -900,7 +907,8 @@ function render(entering = false) {
         esc(user.name.slice(0, 2).toUpperCase()) +
         "</span></div>"
       : "");
-  if (n === 3)
+  if (n === 10) void renderHistory();
+  else if (n === 3)
     app.innerHTML = hero(
       "✳",
       busy,
@@ -915,7 +923,8 @@ function render(entering = false) {
       "Your sheet is ready.",
       q + " copies · " + w + " × " + h + " mm · A4. Print at 100% scale.",
       B("Start another photo", "restart", "primary") +
-        go("Back to print preview", 6),
+        go("Back to print preview", 6) +
+        saveControl(),
     );
   else if (n === 8)
     app.innerHTML = hero(
@@ -986,6 +995,13 @@ async function checkStatus() {
   }
 }
 function applyState(state) {
+  if (state.historySession && state.historySession !== document.body.dataset.history) {
+    clearHistoryView();
+    resetPhoto();
+    app.replaceChildren();
+    location.reload();
+    return;
+  }
   if (Date.parse(state.updatedAt) < Date.parse(settings.updatedAt)) return;
   const changed =
     gemini !== state.gemini ||
@@ -1016,7 +1032,7 @@ function applyState(state) {
   } else if (maintenance) {
     maintenance = false;
     show(user ? (subject ? 4 : 2) : 0);
-  } else if (changed && app.hasChildNodes() && [2, 4, 5, 6].includes(n))
+  } else if (changed && app.hasChildNodes() && [2, 4, 5, 6, 10].includes(n))
     render();
 }
 async function start() {
@@ -1040,7 +1056,224 @@ async function start() {
     }
   });
 }
+let returnStep = 2,
+  historyPage = 0,
+  historyRequest;
+async function historyFetch(path = "", options = {}) {
+  const response = await fetch("/api/history" + path, {
+    cache: "no-store",
+    ...options,
+    headers: {
+      "X-History-Session": document.body.dataset.history,
+      ...options.headers,
+    },
+  });
+  if (response.status === 401) {
+    resetPhoto();
+    location.reload();
+  }
+  if (!response.ok) throw Object.assign(Error(), { status: response.status });
+  return response;
+}
+async function savePhoto(button) {
+  const output = printPhoto(),
+    size = "?width=" + w + "&height=" + h;
+  button.disabled = true;
+  button.textContent = "Saving…";
+  try {
+    const png = await new Promise((resolve) =>
+      output.toBlob(resolve, "image/png"),
+    );
+    if (!png) throw Error();
+    await historyFetch(size, {
+      method: "POST",
+      body: png,
+      signal: AbortSignal.timeout(30000),
+    });
+    button.textContent = "✓ Saved to History";
+  } catch (error) {
+    button.disabled = false;
+    button.textContent = "Save to History";
+    if (button.isConnected)
+      notify(
+        error.status === 409
+          ? "History is full. Delete a saved photo to make room."
+          : "Photo was not saved. Please try again.",
+      );
+  }
+}
+function clearHistoryView() {
+  historyRequest?.abort();
+  for (const img of app.querySelectorAll(".saved-grid img"))
+    URL.revokeObjectURL(img.src);
+}
+async function renderHistory() {
+  const { signal } = (historyRequest = new AbortController());
+  app.innerHTML =
+    title(
+      "Photo history",
+      "Only photos you choose to save appear here. Sign in with the same Google account on any device.",
+    ) +
+    '<div class="row">' +
+    B("← Back to studio", "backStudio") +
+    '<small id="savedCount"></small></div><section class="saved-grid" aria-live="polite">Loading photos…</section><div class="center" id="savedPages"></div>';
+  const grid = app.querySelector(".saved-grid");
+  try {
+    const { photos } = await (await historyFetch("", { signal })).json();
+    if (signal.aborted) return;
+    app.querySelector("#savedCount").textContent =
+      photos.length + " of 20 saved";
+    if (!photos.length) {
+      grid.innerHTML =
+        '<div class="panel centered"><h2>No saved photos yet</h2><p>Choose Save to History on the print screen to keep a finished photo here.</p></div>';
+      return;
+    }
+    const pages = Math.ceil(photos.length / 4);
+    historyPage = Math.min(historyPage, pages - 1);
+    app.querySelector("#savedPages").innerHTML =
+      pages > 1
+        ? (historyPage ? B("← Previous", "older:-1") : "") +
+          " Page " +
+          (historyPage + 1) +
+          " of " +
+          pages +
+          " " +
+          (historyPage + 1 < pages ? B("Next →", "older:1") : "")
+        : "";
+    grid.replaceChildren();
+    for (const p of photos.slice(historyPage * 4, historyPage * 4 + 4)) {
+      const card = document.createElement("article");
+      card.className = "panel";
+      const size = p.width + " × " + p.height + " mm";
+      card.innerHTML =
+        '<div class="saved-frame">Preparing preview…</div><h2>' +
+        esc(size) +
+        "</h2><small>" +
+        esc(new Date(p.created_at).toLocaleString()) +
+        '</small><div class="saved-actions"></div>';
+      const controls = card.querySelector(".saved-actions"),
+        frame = card.firstChild;
+      const del = document.createElement("button");
+      del.textContent = "Delete";
+      del.className = "flat";
+      del.onclick = async () => {
+        if (
+          !confirm(
+            "Delete this saved photo from your account? This cannot be undone.",
+          )
+        )
+          return;
+        del.disabled = true;
+        try {
+          await historyFetch("/" + p.id, { method: "DELETE", signal });
+          if (!signal.aborted) render();
+        } catch {
+          if (!signal.aborted) {
+            del.disabled = false;
+            notify("Could not delete this photo. Please retry.");
+          }
+        }
+      };
+      controls.append(del);
+      grid.append(card);
+      if (!limits.download) {
+        frame.textContent = "Downloads paused";
+        continue;
+      }
+      historyFetch("/" + p.id, { signal })
+        .then((r) => r.blob())
+        .then((blob) => {
+          if (signal.aborted) return;
+          const img = new Image();
+          img.src = URL.createObjectURL(blob);
+          img.alt = "Saved passport photo, " + size;
+          frame.replaceChildren(img);
+          const png = document.createElement("button"),
+            word = document.createElement("button");
+          png.textContent = "PNG";
+          word.textContent = "Word";
+          word.className = "on";
+          png.onclick = () =>
+            downloadFile(blob, "passport-" + p.width + "x" + p.height + ".png");
+          word.onclick = async () => {
+            const count = prompt(
+              "Number of copies (1–" + limits.maxCopies + ")",
+              String(Math.min(8, limits.maxCopies)),
+            );
+            if (count === null) return;
+            const copies = Number(count);
+            if (
+              !Number.isInteger(copies) ||
+              copies < 1 ||
+              copies > limits.maxCopies
+            )
+              return notify("Choose a valid number of copies.");
+            word.disabled = true;
+            try {
+              const sheet = await buildDocx(
+                await blob.arrayBuffer(),
+                copies,
+                p.width,
+                p.height,
+              );
+              if (
+                signal.aborted ||
+                !(await checkSession()) ||
+                signal.aborted ||
+                !limits.download ||
+                copies > limits.maxCopies
+              )
+                return;
+              downloadFile(
+                sheet.blob,
+                "passport-" + p.width + "x" + p.height + ".docx",
+              );
+              track({
+                kind: "export",
+                copies,
+                width: p.width,
+                height: p.height,
+              });
+            } catch {
+              notify("Could not create the Word file. Please retry.");
+            } finally {
+              word.disabled = false;
+            }
+          };
+          controls.prepend(png, word);
+        })
+        .catch(() => {
+          if (!signal.aborted) frame.textContent = "Preview unavailable";
+        });
+    }
+  } catch {
+    if (!signal.aborted)
+      grid.innerHTML =
+        "<div>Could not load photos. " + B("Retry", "history") + "</div>";
+  }
+}
+function downloadFile(blob, name) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
 const actions = {
+  savePhoto,
+  history: () => {
+    if (n !== 10) returnStep = n;
+    historyPage = 0;
+    show(10);
+  },
+  backStudio: () => show(returnStep),
+  older: (_, v) => {
+    historyPage += Number(v);
+    show(10);
+  },
   pick,
   cancel,
   signout: signOut,
